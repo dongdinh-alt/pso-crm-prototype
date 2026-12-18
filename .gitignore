@@ -1,0 +1,4 @@
+.vercel
+.DS_Store
+# Brand fonts: not in the repo (deployed to Vercel from the local machine)
+assets/fonts/
