@@ -276,7 +276,7 @@
     ['Experience', { wmba: ['At least 5 years at large enterprises', 'At least 2 years in management'], pso: ['No minimum; asked to plan study groups'], talent: ['More than 5 years', 'At least 5 years in management: the form blocks submission below this'] }],
     ['Degree', { wmba: ['Bachelor’s or higher'], pso: ['Bachelor’s or higher in Business or Economics', 'Other fields: Pre-MBA, decided by Academic from the major', 'Awaiting graduation is accepted'], talent: ['Bachelor’s or higher in Business or Economics', 'Other fields: Pre-MBA, decided by Academic from the major'] }],
     ['English', { wmba: ['IELTS 5.5 or equivalent'], pso: ['IELTS 5.5, no band below 5.0', 'No certificate: offer letter waits for it', 'Certificate file is optional'], talent: ['Year 1: IELTS 6.0, no band below 5.5', 'No certificate: needed by 31/03/2027'] }],
-    ['Review stages in the CRM', b => ROUNDS[b].map(x => `${x.t}: ${x.name}`)],
+    ['Review stages in the portal', b => ROUNDS[b].map(x => `${x.t}: ${x.name}`)],
     ['Steps announced to applicants', { wmba: ['Application review', 'Interview', 'Scholarship interview', 'Result & offer'], pso: ['Application review', 'Offer letter', 'Enrolment fee and notarised copies', 'Orientation Day'], talent: ['Profile and document review', 'Group Discussion & Individual Writing', 'Interview with HRD', 'Case Study & Presentation', 'Scholarship result & offer'] }],
   ];
   const compareCell = (row, b) => typeof row[1] === 'function' ? row[1](b) : row[1][b];

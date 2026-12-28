@@ -43,14 +43,14 @@
   --accent: var(--foreground);
   --accent-wash: var(--accent-bg);
   --primary-hover: #27272a;
-  --f-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-sans: "Google Sans Flex", "Google Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --r-sm: calc(var(--radius) - 4px);
   --r-md: calc(var(--radius) - 2px);
   --r-lg: var(--radius);
   --shadow-pop: var(--shadow-lg);
 }
 
-body { background: var(--background); font-feature-settings: "cv11", "ss01"; }
+body { background: var(--background); }
 ::selection { background: #e4e4e7; }
 a { color: var(--foreground); text-decoration: underline; text-decoration-color: #d4d4d8; text-underline-offset: 4px; }
 a:hover { text-decoration-color: currentColor; }
@@ -180,7 +180,6 @@ input[type=radio]:focus-visible { box-shadow: var(--focus-ring); }
 /* ---------- Sidebar ---------- */
 .side { background: var(--sidebar); border-right: 1px solid var(--border); padding: 12px 8px; }
 .side-brand { padding: 8px; margin-bottom: 8px; border-bottom: 0; }
-.side-brand::before { border-radius: var(--r-md); background: var(--primary); color: var(--primary-foreground); }
 .side-scope { padding: 0 8px 12px; border-bottom: 0; }
 .side-scope span { font-weight: 500; }
 .side a { min-height: 32px; padding: 6px 8px; gap: 8px; border-radius: var(--r-md); color: var(--foreground); font-weight: 400; text-decoration: none; }
@@ -230,7 +229,6 @@ input[type=radio]:focus-visible { box-shadow: var(--focus-ring); }
 .cf-bar { border-radius: var(--radius); border-color: var(--border); box-shadow: var(--shadow-lg); }
 .cf-tbl th, .cf-tbl td { border-color: var(--border); }
 .lgn-side { background: var(--primary); }
-.lgn-brand .logo { border-radius: var(--r-md); }
 
 /* ---------- Màn hình hẹp: thanh tab cuộn ngang trong khung, không đẩy rộng trang ---------- */
 .tabs { display: flex; width: max-content; max-width: calc(100% - 32px); overflow-x: auto; }
@@ -366,9 +364,10 @@ input[type=file]:focus-visible { border-color: var(--ring); box-shadow: var(--fo
 /* ---------- Header duy nhất + menu burger (drawer) ---------- */
 .shell { display: block; min-height: 100vh; }
 .top { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-height: 56px; padding: 10px 16px; }
-.top .crumbs { flex: 1; min-width: 0; padding-left: 8px; margin-left: 4px; border-left: 1px solid var(--border); line-height: 20px; }
 .top-brand { display: inline-flex; align-items: center; gap: 8px; color: var(--foreground); text-decoration: none; font-weight: 600; white-space: nowrap; }
-.top-brand .mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-md); background: var(--primary); color: var(--primary-foreground); font-size: var(--fs-cap); font-weight: 700; letter-spacing: .02em; }
+.top-brand { gap: 12px; }
+.top-brand-t { font-size: var(--fs-h); line-height: var(--lh-h); }
+.top-brand .mark { display: block; height: 36px; width: auto; }
 .whoami { flex: none; gap: 8px; }
 .icon-btn.ghost-ic { border-color: transparent; box-shadow: none; background: transparent; }
 .icon-btn.ghost-ic:hover, .icon-btn.ghost-ic[aria-expanded="true"] { background: var(--accent-bg); border-color: transparent; }
@@ -380,7 +379,6 @@ input[type=file]:focus-visible { border-color: var(--ring); box-shadow: var(--fo
 @media (prefers-reduced-motion: reduce) { .side { animation: none; } }
 @media (max-width: 760px) {
   .top { padding: 8px 12px; gap: 4px; }
-  .top-brand-t { display: none; }
   .usr .chip { display: none; }
   .usr b { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
 }
@@ -443,3 +441,7 @@ td.prof { min-width: 200px; }
 @media (min-width: 1101px) { .pipe { grid-template-columns: repeat(var(--n, 8), minmax(0, 1fr)); } }
 .wf-rds { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 2px; }
 .stg .stg-line + .stg-act { margin-top: 8px; }
+/* Nút và ô nhập không tự kế thừa font của trang */
+button, input, select, textarea { font-family: inherit; }
+.btn.block { white-space: normal; height: auto; min-height: 36px; }
+@media (max-width: 480px) { .top-brand-t { display: none; } }

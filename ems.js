@@ -1,4 +1,4 @@
-/* CRM Tuyển sinh MBA — prototype vận hành hồ sơ, 1 cổng chung cho mọi brand (PSO MBA, Western MBA)
+/* PSO Admission Portal — prototype vận hành hồ sơ, 1 cổng chung cho mọi brand (PSO MBA, Western MBA)
  * Workflow, vai trò và quyền theo "MBA Admissions CMS" (Sale · Academic · Operation · Admin),
  * cộng các quy tắc riêng của CRM: bổ sung giấy tờ qua link, SLA, đối chiếu bản gốc.
  * Mọi chuyển trạng thái đi qua setStatus(); quyền thao tác đi qua can().
@@ -509,13 +509,13 @@
   function render() {
     const [r, arg] = route();
     if (r === 'revise') { $('#app').innerHTML = applicantPage(arg); document.title = 'Document request'; return; }
-    if (!sessionUser) { $('#app').innerHTML = loginPage(); document.title = 'Log in – MBA Admissions CRM'; return; }
+    if (!sessionUser) { $('#app').innerHTML = loginPage(); document.title = 'Log in – PSO Admission Portal'; return; }
     if (!ui.view) ui.view = role() === 'admin' ? 'all' : 'queue';
     const fa = r === 'app' ? find(arg) : null;
     const body = r === 'app' ? (fa && inScope(fa) ? detailPage(fa) : noAccessPage()) : r === 'calendar' ? calendarPage() : r === 'workflow' ? workflowPage() : r === 'config' && role() === 'admin' ? configPage() : listPage();
     $('#app').innerHTML = shell(r, body, arg);
     bindTable();
-    document.title = (fa && inScope(fa) ? `${arg} · ${fa.name}` : { calendar: 'Interviews & sessions', workflow: 'Workflow & rules', config: 'Settings' }[r] || 'Applications') + ' – MBA Admissions CRM';
+    document.title = (fa && inScope(fa) ? `${arg} · ${fa.name}` : { calendar: 'Interviews & sessions', workflow: 'Workflow & rules', config: 'Settings' }[r] || 'Applications') + ' – PSO Admission Portal';
   }
 
   const noAccessPage = () => `<div class="card"><div class="card-b stack"><h1>Can’t open this application</h1><p>The application doesn’t exist, or it belongs to a brand your account hasn’t been assigned. Contact an Admin if you need access.</p><div><a class="btn" href="#/list">Back to applications</a></div></div></div>`;
@@ -538,7 +538,7 @@
     const L = ui.login;
     return `<div class="lgn">
       <section class="lgn-side" aria-label="Introduction">
-        <div class="lgn-brand"><span class="logo" aria-hidden="true">CRM</span><span><b>MBA Admissions</b><small>${Object.values(BRANDS).map(b => esc(b.name)).join(' · ')}</small></span></div>
+        <div class="lgn-brand"><img class="logo" src="assets/pso-logo-2027.svg" alt="PSO Institute of Applied Science"><span><b>PSO Admission Portal</b><small>${Object.values(BRANDS).map(b => esc(b.name)).join(' · ')}</small></span></div>
         <div><h1>Review every application in one place.</h1><p>Sale, Academic, Operation and Admin only do the work their role allows.</p></div>
         <p class="small">Prototype. The accounts below are for demo only.</p>
       </section>
@@ -576,7 +576,6 @@
     if (['academic', 'admin'].includes(role())) nav.push(['calendar', 'Interviews & sessions', ICON.cal, waitN]);
     nav.push(['workflow', 'Workflow & rules', ICON.flow, '']);
     if (role() === 'admin') nav.push(['config', 'Settings', ICON.cog, '']);
-    const crumbs = r === 'app' ? `<a href="#/list">Applications</a> / <b>${esc(arg)}</b>` : `<b>${esc((nav.find(n => n[0] === r) || nav[0])[1])}</b>`;
     const nl = myNotifs(), unread = nl.filter(n => !n.read).length;
     const bell = `<div class="bell"><button class="icon-btn" data-act="bell" aria-expanded="${ui.bell}" aria-controls="bellp" aria-label="Notifications${unread ? `, ${unread} unread` : ''}" title="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>${unread ? `<span class="bdg" aria-hidden="true">${unread > 99 ? '99+' : unread}</span>` : ''}</button>
       ${ui.bell ? `<div class="bellp" id="bellp" role="region" aria-label="Notifications"><div class="row"><b>Notifications</b><span class="spacer"></span>${unread ? '<button class="btn ghost sm" data-act="readAll">Mark all as read</button>' : ''}</div>
@@ -585,8 +584,7 @@
     return `<a class="skip" href="#main" data-act="skip">Skip to main content</a><div class="shell">
       <header class="top">
         <button class="icon-btn ghost-ic" data-act="menu" aria-expanded="${!!ui.menu}" aria-controls="sidenav" aria-label="${ui.menu ? 'Close menu' : 'Open menu'}" title="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${ui.menu ? '<path d="M18 6 6 18M6 6l12 12"/>' : '<path d="M4 6h16M4 12h16M4 18h16"/>'}</svg></button>
-        <a class="top-brand" href="#/list" aria-label="MBA Admissions, back to applications"><span class="mark" aria-hidden="true">CRM</span><span class="top-brand-t">MBA Admissions</span></a>
-        <nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav>
+        <a class="top-brand" href="#/list" aria-label="PSO Admission Portal, back to applications"><img class="mark" src="assets/pso-logo-2027.svg" alt=""><span class="top-brand-t">Admission Portal</span></a>
         <div class="whoami">
           <span class="today">Today: ${fD(TODAY.toISOString())} (demo)</span>
           ${bell}
@@ -596,7 +594,7 @@
       </header>
       ${ui.menu ? `<div class="scrim" data-act="menu" aria-hidden="true"></div>
       <nav class="side" id="sidenav" aria-label="Main navigation">
-        <div class="side-brand"><div><b>MBA Admissions</b><span>${brandSub}</span></div></div>
+        <div class="side-brand"><div><b>PSO Admission Portal</b><span>${brandSub}</span></div></div>
         ${myBrands().length > 1 ? `<label class="side-scope"><span>Brand</span><select data-change="brand">${['', ...myBrands()].map(k => `<option value="${k}" ${ui.brand === k ? 'selected' : ''}>${k ? esc(BRANDS[k].name) : 'All brands'}</option>`).join('')}</select></label>` : ''}
         ${nav.map(([k, l, i, c]) => { const on = r === k || (r === 'app' && k === 'list'); return `<a href="#/${k}" class="${on ? 'on' : ''}" ${on ? 'aria-current="page"' : ''}><span aria-hidden="true">${i}</span><span>${l}</span>${c ? `<span class="count">${c}<span class="sr"> tasks</span></span>` : ''}</a>`; }).join('')}
         <div class="side-foot">Prototype · sample data, stored in this browser.<br><button class="btn ghost sm" data-act="reset" style="padding-left:0">Reset sample data</button></div>
@@ -819,7 +817,7 @@
         return `<p>${esc(e.x.action)}</p>`;
       };
       const TYPE = { status: 'Status change', act: 'Action', note: 'Note', mail: 'Email', audit: 'Data access' };
-      return `${cl.note ? `<div class="ev-add"><label class="sr" for="lognote">Internal note</label><textarea id="lognote" placeholder="Add an internal note (visible only to CRM users)"></textarea><button class="btn" data-act="addNote">Add note</button></div>` : ''}
+      return `${cl.note ? `<div class="ev-add"><label class="sr" for="lognote">Internal note</label><textarea id="lognote" placeholder="Add an internal note (visible only to portal users)"></textarea><button class="btn" data-act="addNote">Add note</button></div>` : ''}
         <div class="ev-filter" role="group" aria-label="Filter activity log">${F.map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-act="logF" data-k="${k}" aria-pressed="${f === k}">${l} <i>${cnt(k)}</i></button>`).join('')}</div>
         ${list.length ? `<ol class="evl">${list.map(e => `<li class="ev t-${e.type}" style="${e.type === 'status' && e.h.tt && TASKS[e.h.tt] ? '' : ''}"><span class="ev-dot ${e.type === 'status' && e.h.tt && TASKS[e.h.tt] ? TASKS[e.h.tt].tone : ''}" aria-hidden="true"></span>
           <div class="ev-hd"><b>${esc(e.by === 'system' ? 'System' : uname(e.by))}</b><span class="ev-role">${esc(e.by === 'system' ? 'Automatic' : roleLabel(e.by))}</span><span class="ev-type">${TYPE[e.type]}</span><time>${fDT(e.at)}</time></div>
@@ -857,7 +855,7 @@
       case 'OFFER_GRANTED': {
         const o = latestOffer(a);
         const body = `<p class="stg-line" style="margin-bottom:10px">Offer v${o.v} granted ${fDT(o.at)} · ${esc(uname(o.by))}.</p>`;
-        return cl.send ? body + `<p class="small muted" style="margin-bottom:10px">Call the lead first, then email the offer from the CRM. This confirms the email was sent.</p>${btn('sendOffer', 'Email offer to applicant', 'primary')}` : body + waitFor(`${a.sale ? uname(a.sale) : 'assigned Sale'} (Sale)`, 'Sale calls the lead, emails the offer and marks it as sent.');
+        return cl.send ? body + `<p class="small muted" style="margin-bottom:10px">Call the lead first, then email the offer from the portal. This confirms the email was sent.</p>${btn('sendOffer', 'Email offer to applicant', 'primary')}` : body + waitFor(`${a.sale ? uname(a.sale) : 'assigned Sale'} (Sale)`, 'Sale calls the lead, emails the offer and marks it as sent.');
       }
       case 'OFFER_SENT': case 'REVISION_REJECTED': {
         const o = latestOffer(a);
@@ -1090,7 +1088,7 @@
           <td><div class="trt-tags">${tags(req, 'req')}</div></td>
           <td><div class="trt-tags">${tags(noti, 'noti')}</div></td></tr>`).join('')}</tbody>`).join('')}
       </table>`;
-    return `<h1>Workflow & rules</h1><p class="muted" style="margin:4px 0 20px">The logic the CRM runs on: workflow and permissions follow the MBA Admissions CMS, plus CRM-specific rules. Review stages differ by brand; everything from offer approval onwards is the same.</p>
+    return `<h1>Workflow & rules</h1><p class="muted" style="margin:4px 0 20px">The logic the portal runs on: workflow and permissions follow the MBA Admissions CMS, plus portal-specific rules. Review stages differ by brand; everything from offer approval onwards is the same.</p>
       ${myBrands().length > 1 ? `<div class="views" role="group" aria-label="Brand shown in the diagram and the table">${myBrands().map(b => `<button data-act="wfBrand" data-k="${b}" class="${wb === b ? 'on' : ''}" aria-pressed="${wb === b}">${esc(BRANDS[b].name)}</button>`).join('')}</div>` : ''}
       <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Workflow diagram · ${esc(BRANDS[wb].name)}</h2></div><div class="card-b">${flow}</div></div>
       <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Status transition table · ${esc(BRANDS[wb].name)}</h2><span class="small muted">Each row: previous status ↓ next status</span></div><div class="card-b">${trTable}</div></div>
@@ -1106,14 +1104,14 @@
         </ul></div></div>
         <div class="card"><div class="card-h"><h2>General rules</h2></div><div class="card-b"><ul class="rules">
           <li><b>One shared portal for all brands</b> (${Object.values(BRANDS).map(b => esc(b.name)).join(', ')}). Each account only sees, is notified of and acts on applications of its assigned brands; Admin sees all brands. Application codes are prefixed by brand (${Object.values(BRANDS).map(b => b.prefix).join(', ')}). Emails, upload links and offer letters carry the brand’s name and logo.</li>
-          <li>Applications are created by the application form and synced into the CRM. Nobody creates or edits application data in the CRM.</li>
+          <li>Applications are created by the application form and synced into the portal. Nobody creates or edits application data in the portal.</li>
           <li>Each brand keeps its own form: fields, documents and entry conditions follow that form. The eligibility check on an application compares the answers with those conditions and never sets Pass or Fail by itself.</li>
           <li>The forms do not ask for an intake or interview times. Operation sets the intake when granting the offer; Academic agrees on interview and session times with the applicant.</li>
           <li><b>Review stages by brand</b>: ${Object.keys(BRANDS).map(b => `${esc(BRANDS[b].name)} ${FORM.ROUNDS[b].length}`).join(' · ')}. Stages run in order and none can be skipped.</li>
           <li>Only <b>Fail</b> and <b>rejecting an application</b> require a reason; other notes are optional. Declining an offer requires choosing a standard reason.</li>
           <li>Every action is logged in the application’s History; irreversible actions have a confirmation dialog.</li>
           <li>SLA (working days): New ${CONFIG.sla.NEW} · application review ${CONFIG.sla.R1} · schedule an interview or session ${CONFIG.sla.R2} · document validation ${CONFIG.sla.R3} · approval ${CONFIG.sla.APPROVAL} · Sale sends offer ${CONFIG.sla.OFFER_GRANTED} · offer revision decision ${CONFIG.sla.REVISE_OFFER}.</li>
-          <li>Notifications in the CRM (bell) go by role or assignee; applicant emails at these milestones: application received, document request, interview or session invitation, result, offer.</li>
+          <li>Notifications in the portal (bell) go by role or assignee; applicant emails at these milestones: application received, document request, interview or session invitation, result, offer.</li>
         </ul></div></div>
       </div>`;
   }
@@ -1211,7 +1209,7 @@
   function applicantPage(token) {
     let a = null, r = null;
     (S.apps || []).forEach(x => x.revisions.forEach(y => { if (y.token === token) { a = x; r = y; } }));
-    const wrap = inner => `<div class="pub"><p class="demo-bar"><a href="#/list">← Back to CRM</a> · <span class="muted">This is the page the applicant receives by email (no login required).</span></p><main class="pub-wrap" id="main" tabindex="-1">
+    const wrap = inner => `<div class="pub"><p class="demo-bar"><a href="#/list">← Back to the portal</a> · <span class="muted">This is the page the applicant receives by email (no login required).</span></p><main class="pub-wrap" id="main" tabindex="-1">
       <div class="pub-banner ${a ? brandOf(a).tone : ''}">${a ? `<img src="${brandOf(a).logo}" alt="${esc(brandOf(a).name)}">` : ''}<div><b>${a ? esc(brandOf(a).full) : 'Admissions Office'}</b><div class="small" style="opacity:.8">Supplementary documents</div></div></div><div class="card">${inner}</div></main></div>`;
     if (!r) return wrap('<h1>Invalid link</h1><p>This link does not exist. Please contact the Admissions Office that emailed you.</p>');
     if (r.status === 'done') return wrap(`<h1>Documents received</h1><p>Thank you. We received your supplementary documents for application <b>${a.code}</b> at ${fDT(r.doneAt)}. This link has already been used.</p>`);
@@ -1294,7 +1292,7 @@
     },
     sendOffer(el, a) {
       const o = latestOffer(a);
-      modal({ title: 'Send offer email to applicant', wide: true, body: `<div class="stack"><p class="small muted">Call the lead first. Click Send and the CRM will email the offer letter and move the application to Offer Sent.</p><dl class="kv small"><dt>To</dt><dd>${esc(a.email)}</dd><dt>Cc</dt><dd>Admission mailbox</dd><dt>Subject</dt><dd>${mtag(a)} Offer letter – ${a.code}</dd><dt>Attachment</dt><dd>${esc(o.file.name)}</dd></dl>${letter(a, o)}</div>`,
+      modal({ title: 'Send offer email to applicant', wide: true, body: `<div class="stack"><p class="small muted">Call the lead first. Click Send and the portal will email the offer letter and move the application to Offer Sent.</p><dl class="kv small"><dt>To</dt><dd>${esc(a.email)}</dd><dt>Cc</dt><dd>Admission mailbox</dd><dt>Subject</dt><dd>${mtag(a)} Offer letter – ${a.code}</dd><dt>Attachment</dt><dd>${esc(o.file.name)}</dd></dl>${letter(a, o)}</div>`,
         ok: 'Send offer email', onOk: () => { sendOffer(a); toast('Offer sent → Offer Sent'); } });
     },
     accept(el, a) { confirmBox('Applicant accepts offer', `Record that <b>${esc(a.name)}</b> accepted the offer. The application will be closed and locked.`, 'Confirm acceptance', () => { acceptOffer(a, ''); toast('Offer Accepted recorded'); }); },

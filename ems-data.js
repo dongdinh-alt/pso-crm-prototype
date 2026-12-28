@@ -11,7 +11,7 @@
   // Brand dùng chung 1 cổng CRM. Phần ứng viên thấy (email, link bổ sung, thư offer) mang nhận diện riêng của từng brand.
   const BRANDS = {
     wmba: { name: 'Western MBA', full: 'Western MBA – PSO', prefix: 'WMBA', logo: 'assets/western-mba-logo.png', tone: 'b-wmba' },
-    pso: { name: 'PSO MBA', full: 'PSO MBA', prefix: 'PSOMBA', noYear: true, logo: 'assets/PSO.svg', tone: 'b-pso' },
+    pso: { name: 'PSO MBA', full: 'PSO MBA', prefix: 'PSOMBA', noYear: true, logo: 'assets/pso-logo-2027.svg', tone: 'b-pso' },
     // Mã hồ sơ theo form đang chạy: PSOMBA-0001 và MBAT-0001 không có năm
     talent: { name: 'MBA Talent', full: 'MBA Talent – Western Sydney University, hosted by PSO', prefix: 'MBAT', noYear: true, logo: 'assets/mba-talent-white.svg', tone: 'b-talent' },
   };
