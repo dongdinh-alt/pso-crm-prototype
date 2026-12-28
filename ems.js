@@ -5,8 +5,9 @@
  */
 (function () {
   'use strict';
-  const { TODAY, at, BRANDS, DEMO_PW, USERS, ROLE, ROLE_DESC, CONFIG, DOCS, FLAGS, R1_CHECKLIST, OFFER_REASONS, TASKS, FINAL, CLOSED, uid, makeApp } = window.CRM_DATA;
-  const STORE = 'crm-mba-proto-v6';
+  const { TODAY, at, BRANDS, DEMO_PW, USERS, ROLE, ROLE_DESC, CONFIG, OFFER_REASONS, TASKS, FINAL, CLOSED, uid, makeApp } = window.CRM_DATA;
+  const FORM = window.CRM_FORMS;
+  const STORE = 'crm-mba-proto-v9';
   // Cấu hình Admin sửa được. DEFAULTS chụp lại giá trị gốc trong ems-data.js để "Khôi phục mặc định".
   const clone = o => JSON.parse(JSON.stringify(o));
   const DEFAULTS = clone({
@@ -45,9 +46,13 @@
   const roleOf = id => USERS[id] ? USERS[id].role : id;
   const roleLabel = id => USERS[id] ? ROLE[USERS[id].role] : id === 'applicant' ? 'Applicant' : 'System';
   const kb = b => b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB';
-  const docOf = c => DOCS.find(d => d.code === c);
+  // Giấy tờ theo form của từng hồ sơ: nhãn, bắt buộc hay không và có áp dụng hay không phụ thuộc câu trả lời
+  const docOf = (a, c) => FORM.docsOf(a).find(d => d.code === c) || { code: c, label: c, kinds: ['pdf', 'image'], max: 1, note: '', required: false };
+  const missingDocs = a => FORM.docsOf(a).filter(d => d.required && !(a.docs[d.code] || []).length);
+  const uniq = l => [...new Set(l)];
+  const intakeText = k => k && CONFIG.intakes[k] ? CONFIG.intakes[k].replace('Intake ', '') : '';
   const byTimeDesc = list => list.slice().sort((x, y) => new Date(y.at) - new Date(x.at));
-  const MAIL_NAME = { N01: 'Submission confirmation', N02: 'New application alert', N04: 'Document request', N05: 'Interview invitation', N07: 'Documents received confirmation', N09: 'Admission result', N14: 'Offer letter' };
+  const MAIL_NAME = { N01: 'Submission confirmation', N02: 'New application alert', N04: 'Document request', N05: 'Schedule invitation', N07: 'Documents received confirmation', N09: 'Admission result', N14: 'Offer letter' };
 
   // ---------------------------------------------------------------- state
   let S = null;
@@ -56,7 +61,7 @@
   let sessionUser = null;
   try { sessionUser = localStorage.getItem(SESSION); } catch (e) { sessionUser = null; }
   if (sessionUser && !USERS[sessionUser]) sessionUser = null;
-  const ui = { brand: '', view: '', task: '', intake: '', q: '', tab: 'overview', draft: {}, bell: false, login: { email: '', pw: '', err: '' } };
+  const ui = { brand: '', view: '', task: '', intake: '', prof: '', q: '', tab: 'overview', draft: {}, bell: false, login: { email: '', pw: '', err: '' } };
 
   const me = () => ACTOR || sessionUser;
   const role = () => roleOf(me());
@@ -72,18 +77,27 @@
 
   // ---------------------------------------------------------------- status helpers
   const taskLabel = a => TASKS[a.task].label;
-  const subLabel = a => a.sub && TASKS[a.task].subs ? TASKS[a.task].subs[a.sub] : '';
+  // Vòng xét theo brand (FORM.ROUNDS): thứ tự, tên, có phải xếp lịch hay không
+  const roundsOf = a => FORM.ROUNDS[a.brand];
+  const rdIdx = (a, k) => roundsOf(a).findIndex(x => x.k === k);
+  const rdOf = (a, k) => roundsOf(a)[rdIdx(a, k)] || null;
+  const subText = (a, task, sub) => { const x = rdOf(a, sub); return x && task === 'REVIEW' ? `${x.t} – ${x.name}` : x && task === 'REJECTED' ? `Rejected – ${x.t}` : (TASKS[task].subs || {})[sub] || ''; };
+  const subLabel = a => a.sub ? subText(a, a.task, a.sub) : '';
+  const curRd = a => a.task === 'REVIEW' ? rdOf(a, a.sub) : null;
+  const curSession = a => { const x = curRd(a); return x && x.kind === 'session' ? a.sessions[x.k] || null : null; };
+  const toSchedule = a => { const x = curRd(a); return !!x && x.kind === 'session' && !a.sessions[x.k]; };
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  const lcFirst = s => s === 'Application review' ? 'application review' : s;
   const fullLabel = a => subLabel(a) ? `${taskLabel(a)} › ${subLabel(a)}` : taskLabel(a);
   const isClosed = a => CLOSED.includes(a.task);
   const openRev = a => a.revisions.filter(r => r.status === 'open').slice(-1)[0] || null;
   const revExpired = r => !!r && r.status === 'open' && new Date(r.expires) < new Date(now());
   const latestOffer = a => a.offers[a.offers.length - 1] || null;
-  const roundNo = sub => ({ R1: 1, R2: 2, R3: 3 }[sub]);
 
   function slaKey(a) {
     switch (a.task) {
       case 'NEW': return 'NEW';
-      case 'REVIEW': return a.sub === 'R2' ? (a.interview ? null : 'R2') : a.sub;
+      case 'REVIEW': return { form: 'R1', docs: 'R3', session: toSchedule(a) ? 'R2' : null }[curRd(a).kind];
       case 'APPROVAL': case 'OFFER_GRANTED': case 'RESUB': return a.task;
       case 'REVISE': return a.sub === 'OFFER' ? 'REVISE_OFFER' : null;
       default: return null;
@@ -110,29 +124,31 @@
   const chip = a => tchip(TASKS[a.task].tone, esc(TASKS[a.task].label));
   const slaCell = a => { const s = sla(a); return `<span class="sla ${s.st}" title="${s.lim == null ? SLA_TXT.none : `SLA ${s.lim} working days`}"><span>${s.st === 'over' ? '<span aria-hidden="true">⚠ </span>' : ''}${s.days} day${s.days === 1 ? '' : 's'}${s.lim != null ? ` / ${s.lim}` : ''}<span class="sr"> – ${SLA_TXT[s.st]}</span></span>${s.lim != null ? `<span class="bar" aria-hidden="true"><i style="width:${Math.min(100, Math.round(s.days / s.lim * 100)) || 4}%"></i></span>` : ''}</span>`; };
   function roundPills(a) {
-    return `<span class="rps" role="img" aria-label="${[1, 2, 3].map(n => `Round ${n} ${rState(a, n).t}`).join(', ')}">${[1, 2, 3].map(n => { const s = rState(a, n); return `<span class="rp ${s.c}" aria-hidden="true" title="Round ${n}: ${s.t}">R${n}</span>`; }).join('')}</span>`;
+    const l = roundsOf(a).map(x => ({ x, s: rState(a, x.k) }));
+    return `<span class="rps" role="img" aria-label="${l.map(({ x, s }) => `${x.t} ${s.t}`).join(', ')}">${l.map(({ x, s }) => `<span class="rp ${s.c}" aria-hidden="true" title="${esc(x.t)} · ${esc(x.name)}: ${s.t}">${x.s}</span>`).join('')}</span>`;
   }
-  function rState(a, n) {
-    const last = a.rounds.filter(x => x.round === 'R' + n).slice(-1)[0];
+  function rState(a, k) {
+    const last = a.rounds.filter(x => x.round === k).slice(-1)[0];
     if (last && last.result === 'fail') return { c: 'fail', t: 'Fail' };
     if (last && last.result === 'pass') return { c: 'pass', t: 'Pass' };
-    if ((a.task === 'REVIEW' && a.sub === 'R' + n) || (['REVISE', 'RESUB'].includes(a.task) && a.sub !== 'OFFER' && reviseOrigin(a) === 'R' + n)) return { c: 'act', t: 'In review' };
+    if ((a.task === 'REVIEW' && a.sub === k) || (['REVISE', 'RESUB'].includes(a.task) && a.sub !== 'OFFER' && reviseOrigin(a) === k)) return { c: 'act', t: 'In review' };
     return { c: '', t: 'Not reached' };
   }
-  function reviseOrigin(a) { const r = a.revisions.slice(-1)[0]; return r ? r.origin : 'R1'; }
+  function reviseOrigin(a) { const r = a.revisions.slice(-1)[0]; return r ? r.origin : roundsOf(a)[0].k; }
 
-  const STEPS = [['NEW', 'New'], ['R1', 'Round 1', 'Form review'], ['R2', 'Round 2', 'Interview'], ['R3', 'Round 3', 'Document validation'], ['APPROVAL', 'Pending approval', 'Operation'], ['OFFER_GRANTED', 'Offer Granted'], ['OFFER_SENT', 'Offer Sent', 'Sale'], ['END', 'Outcome', 'Accepted / Rejected']];
+  const stepsOf = a => [['NEW', 'New'], ...roundsOf(a).map(x => [x.k, x.t, x.name]), ['APPROVAL', 'Pending approval', 'Operation'], ['OFFER_GRANTED', 'Offer Granted'], ['OFFER_SENT', 'Offer Sent', 'Sale'], ['END', 'Outcome', 'Accepted / Rejected']];
   function stepIndex(a) {
+    const n = roundsOf(a).length;
     switch (a.task) {
       case 'NEW': return 0;
-      case 'REVIEW': return roundNo(a.sub);
-      case 'REVISE': return a.sub === 'OFFER' ? 6 : roundNo(reviseOrigin(a));
-      case 'RESUB': return roundNo(reviseOrigin(a));
-      case 'APPROVAL': return 4;
-      case 'OFFER_GRANTED': return 5;
-      case 'OFFER_SENT': case 'REVISION_REJECTED': return 6;
-      case 'OFFER_ACCEPTED': case 'OFFER_REJECTED': return 7;
-      case 'REJECTED': return a.sub === 'FINAL' || a.sub === 'ADMIN' ? 4 : roundNo(a.sub);
+      case 'REVIEW': return 1 + rdIdx(a, a.sub);
+      case 'REVISE': return a.sub === 'OFFER' ? n + 3 : 1 + rdIdx(a, reviseOrigin(a));
+      case 'RESUB': return 1 + rdIdx(a, reviseOrigin(a));
+      case 'APPROVAL': return n + 1;
+      case 'OFFER_GRANTED': return n + 2;
+      case 'OFFER_SENT': case 'REVISION_REJECTED': return n + 3;
+      case 'OFFER_ACCEPTED': case 'OFFER_REJECTED': return n + 4;
+      case 'REJECTED': return rdOf(a, a.sub) ? 1 + rdIdx(a, a.sub) : n + 1;
     }
     return 0;
   }
@@ -157,33 +173,37 @@
   }
   function startReview(a) {
     a.reviewStarted = true; a.academic = me();
-    setStatus(a, 'REVIEW', 'R1', 'Review started. Round 1: form review.');
-    notifySale(a, 'Review started', `${a.name} · now in Round 1`);
+    const x = roundsOf(a)[0];
+    setStatus(a, 'REVIEW', x.k, `Review started. ${x.t}: ${x.name}.`);
+    notifySale(a, 'Review started', `${a.name} · now in ${x.t}`);
   }
   function saveSchedule(a, iv) {
-    const first = !a.interview;
-    a.interview = Object.assign({ status: 'scheduled' }, iv);
-    hist(a, `${first ? 'Scheduled' : 'Rescheduled'} interview ${fDT(iv.at)} · ${iv.who} · ${iv.mode === 'online' ? 'Online' : 'In person'}.`);
-    mail(a, 'N05', a.email, `${mtag(a)} Interview ${first ? 'invitation' : 'rescheduled'} – ${fDT(iv.at)}`);
+    const x = curRd(a), first = !a.sessions[x.k];
+    a.sessions[x.k] = Object.assign({ status: 'scheduled' }, iv);
+    hist(a, `${first ? 'Scheduled' : 'Rescheduled'} ${x.t} ${x.noun} ${fDT(iv.at)} · ${iv.who} · ${iv.mode === 'online' ? 'Online' : 'In person'}.`);
+    mail(a, 'N05', a.email, `${mtag(a)} ${x.t} · ${x.name} ${first ? 'invitation' : 'rescheduled'} – ${fDT(iv.at)}`);
   }
-  function recordRound(a, n, result, note) {
-    a.rounds.push({ round: 'R' + n, result, note: note || '', by: me(), at: now() });
-    if (n === 2 && a.interview) a.interview.status = 'done';
+  // Pass: sang vòng kế tiếp của brand; vòng cuối thì tự sang Waiting for Approval
+  function recordRound(a, k, result, note) {
+    const x = rdOf(a, k), next = roundsOf(a)[rdIdx(a, k) + 1];
+    a.rounds.push({ round: k, result, note: note || '', by: me(), at: now() });
+    if (a.sessions[k]) a.sessions[k].status = 'done';
     if (result === 'fail') {
-      a.rejection = { stage: `Failed Round ${n}`, reason: note, by: me(), at: now() };
-      setStatus(a, 'REJECTED', 'R' + n, `Fail Round ${n}. ${note}`);
+      a.rejection = { stage: `Failed ${x.t}`, reason: note, by: me(), at: now() };
+      setStatus(a, 'REJECTED', k, `Fail ${x.t}. ${note}`);
       mail(a, 'N09', a.email, `${mtag(a)} Admission result`);
-      notifySale(a, 'Application rejected', `${a.name} · failed Round ${n}. Call the lead.`);
+      notifySale(a, 'Application rejected', `${a.name} · failed ${x.t}. Call the lead.`);
       return;
     }
-    if (n < 3) {
-      setStatus(a, 'REVIEW', 'R' + (n + 1), `Pass Round ${n}.${note ? ' ' + note : ''}`);
-      notifySale(a, `Passed Round ${n}`, `${a.name} · now in Round ${n + 1}`);
+    if (next) {
+      setStatus(a, 'REVIEW', next.k, `Pass ${x.t}.${note ? ' ' + note : ''}`);
+      notifySale(a, `Passed ${x.t}`, `${a.name} · now in ${next.t}`);
       return;
     }
-    setStatus(a, 'APPROVAL', null, `Pass Round 3. Passed all 3 rounds; Operation takes over for offer approval.${note ? ' ' + note : ''}`);
-    notify({ role: 'operation' }, a, 'Application pending offer approval', `${a.name} passed all 3 rounds. Ready for offer approval.`);
-    notifySale(a, 'Passed all 3 rounds', `${a.name} · call the lead: review passed, awaiting the university’s offer.`);
+    const done = FORM.PASSED[a.brand];
+    setStatus(a, 'APPROVAL', null, `Pass ${x.t}. ${done}; Operation takes over for offer approval.${note ? ' ' + note : ''}`);
+    notify({ role: 'operation' }, a, 'Application pending offer approval', `${a.name} · ${done}. Ready for offer approval.`);
+    notifySale(a, done, `${a.name} · call the lead: review passed, awaiting the university’s offer.`);
   }
   function requestDocs(a, items, msg, replacing) {
     const origin = replacing ? replacing.origin : a.sub;
@@ -199,20 +219,22 @@
   function applicantSubmit(a, r, files) {
     const n = a.revisions.filter(x => x.status === 'done').length + 1;
     files.forEach(({ code, name, size }) => { a.docs[code] = a.docs[code] || []; a.docs[code].push({ name: `${a.code}_${code}_${a.docs[code].length + 1}.${(name.split('.').pop() || 'pdf').toLowerCase()}`, orig: name, size, src: `Resubmission ${n}` }); });
-    a.newDocs = files.map(f => f.code);
+    const codes = uniq(files.map(f => f.code)).join(', ');
+    a.newDocs = uniq(files.map(f => f.code));
     r.status = 'done'; r.doneAt = now();
-    setStatus(a, 'RESUB', null, `Applicant submitted ${files.map(f => f.code).join(', ')} via upload link.`);
+    setStatus(a, 'RESUB', null, `Applicant submitted ${codes} via upload link.`);
     mail(a, 'N07', a.email, `${mtag(a)} Additional documents received`);
-    notify({ role: 'academic' }, a, 'Applicant submitted documents', `${a.name} · ${files.map(f => f.code).join(', ')}`);
-    notifySale(a, 'Applicant submitted documents', `${a.name} · ${files.map(f => f.code).join(', ')}`);
+    notify({ role: 'academic' }, a, 'Applicant submitted documents', `${a.name} · ${codes}`);
+    notifySale(a, 'Applicant submitted documents', `${a.name} · ${codes}`);
   }
   function resumeReview(a) {
     const o = reviseOrigin(a);
-    if (o === 'R3') a.newDocs.forEach(c => { a.checks[c] = ''; });
-    setStatus(a, 'REVIEW', o, `Review resumed at ${TASKS.REVIEW.subs[o]}.`);
+    if (rdOf(a, o).kind === 'docs') a.newDocs.forEach(c => { a.checks[c] = ''; });
+    setStatus(a, 'REVIEW', o, `Review resumed at ${subText(a, 'REVIEW', o)}.`);
   }
   function grantOffer(a, { file, hb, intake, note }) {
     const v = a.offers.length + 1;
+    a.intake = intake;
     a.offers.push({ v, file, hb: true, intake, note, by: me(), at: now() });
     setStatus(a, 'OFFER_GRANTED', null, `Operation granted offer. Uploaded offer letter v${v}.${note ? ' ' + note : ''}`);
     notifySale(a, 'Offer granted', `${a.name} · call the lead, email the offer, then mark it as sent.`);
@@ -263,9 +285,12 @@
   }
   function overrideStatus(a, task, sub, note) {
     a.reviewStarted = task !== 'NEW';
+    // Lùi về một vòng: mở lại vòng đó và các vòng sau (kết quả cũ vẫn còn trong Activity log)
+    const back = task === 'NEW' ? 0 : task === 'REVIEW' ? rdIdx(a, sub) : -1;
+    if (back >= 0) { a.rounds = a.rounds.filter(y => rdIdx(a, y.round) < back); roundsOf(a).slice(back + 1).forEach(y => { delete a.sessions[y.k]; }); a.rejection = null; }
     // Trạng thái sau duyệt cần có offer: Admin đặt thẳng thì tạo bản ghi offer tạm để màn hình không thiếu dữ liệu
     const needOffer = ['OFFER_GRANTED', 'OFFER_SENT', 'REVISE', 'REVISION_REJECTED', 'OFFER_ACCEPTED', 'OFFER_REJECTED'].includes(task) && !(task === 'REVISE' && sub !== 'OFFER');
-    if (needOffer && !a.offers.length) a.offers.push({ v: 1, file: { name: `${a.code}_Offer_v1.pdf`, size: 240000 }, hb: true, intake: a.intake === 'other' ? '2027-10' : a.intake, note: '(Status set by Admin, no real offer letter yet)', by: me(), at: now() });
+    if (needOffer && !a.offers.length) a.offers.push({ v: 1, file: { name: `${a.code}_Offer_v1.pdf`, size: 240000 }, hb: true, intake: a.intake = a.intake || '2027-04', note: '(Status set by Admin, no real offer letter yet)', by: me(), at: now() });
     if (needOffer && task !== 'OFFER_GRANTED') { const o = latestOffer(a); if (!o.sentAt) { o.sentAt = now(); o.sentBy = me(); } }
     if (task === 'REJECTED') a.rejection = { stage: 'Set by Admin', reason: note, by: me(), at: now() };
     if (task === 'REVISE' && sub === 'OFFER' && !a.offerRevise) a.offerRevise = { note: note || '(Set by Admin)', by: me(), at: now(), decision: null };
@@ -278,105 +303,118 @@
     S = { apps: [], notifs: [] };
     const as = (who, day, h, m, fn) => { CLOCK = at(day, h, m); ACTOR = who; try { fn(); } finally { ACTOR = null; } };
     const offerFile = a => ({ name: `${a.code}_Offer_v${a.offers.length + 1}.pdf`, size: 230000 + (a.n * 9173) % 90000 });
-    const allOk = a => { DOCS.forEach(d => { if (d.required && (a.docs[d.code] || []).length) a.checks[d.code] = 'ok'; }); ['U03', 'U04'].forEach(c => { a.originals[c] = { at: now(), method: 'At the interview', by: me(), match: true }; }); };
-    const iv = (day, h, mode) => ({ at: at(day, h, 0), dur: 45, mode, place: mode === 'online' ? 'https://meet.google.com/abc-defg-hij' : 'PSO Campus, 12 Đinh Tiên Hoàng, Q.1 – Room 402', who: 'Dr. Minh Le' });
-    const mk = (n, name, email, intake, sale, flags, subDay, extra) => { const a = makeApp(Object.assign({ n, name, email, intake, sale, flags }, extra || {})); S.apps.push(a); as('system', subDay, 10, 15 + n % 40, () => receive(a)); return a; };
-    // Xét đủ 3 vòng: bắt đầu ngày d, qua Round 3 ngày d+4
+    const allOk = a => { FORM.docsOf(a).forEach(d => { if (d.required && (a.docs[d.code] || []).length) a.checks[d.code] = 'ok'; }); ['U03', 'U04'].forEach(c => { a.originals[c] = { at: now(), method: 'At the interview', by: me(), match: true }; }); };
+    const iv = (day, h, mode) => ({ at: at(day, h, 0), dur: 45, mode, place: mode === 'online' ? 'https://meet.google.com/abc-defg-hij' : 'PSO Institute, 05 Truong Quoc Dung, Phu Nhuan Ward, HCMC', who: 'Dr. Minh Le' });
+    const mk = (n, name, email, sale, v, subDay, extra) => { const a = makeApp(Object.assign({ n, name, email, sale, v }, extra || {})); S.apps.push(a); as('system', subDay, 10, 15 + n % 40, () => receive(a)); return a; };
+    // Qua hết các vòng của brand trong 5 ngày, bắt đầu từ ngày d
     const review = (a, d) => {
+      const pass = (k, day, h, note) => as('minh', day, h, 0, () => { if (k === roundsOf(a).slice(-1)[0].k) allOk(a); recordRound(a, k, 'pass', note); });
+      const book = (day, h, on, mode) => as('minh', day, h, 0, () => saveSchedule(a, iv(on, 10, mode)));
       as('minh', d, 10, 0, () => startReview(a));
-      as('minh', d + 1, 11, 0, () => recordRound(a, 1, 'pass', ''));
-      as('minh', d + 1, 15, 0, () => saveSchedule(a, iv(d + 3, 10, 'online')));
-      as('minh', d + 3, 11, 0, () => recordRound(a, 2, 'pass', 'Good interview, clear motivation to study.'));
-      as('minh', d + 4, 10, 0, () => { allOk(a); recordRound(a, 3, 'pass', 'Documents valid, originals checked.'); });
+      if (a.brand === 'pso') { pass('R1', d + 2, 11, 'Meets the entry conditions. Documents valid.'); return; }
+      if (a.brand === 'talent') {
+        pass('R0', d + 1, 9, 'Profile meets the entry conditions. Shortlisted.');
+        book(d + 1, 10, d + 2, 'online'); as('minh', d + 2, 12, 0, () => { a.docs.CL = [{ name: `${a.code}_CL_1.pdf`, orig: 'commitment-letter.pdf', size: 210000, src: 'Round 1' }]; }); pass('R1', d + 2, 13, 'Contributes well in the group; clear writing. Commitment Letter received.');
+        book(d + 2, 14, d + 3, 'online'); pass('R2', d + 3, 12, 'HRD confirms leadership potential.');
+        book(d + 3, 14, d + 4, 'offline'); pass('R3', d + 4, 14, 'Structured case solution, confident presentation.');
+        return;
+      }
+      pass('R1', d + 1, 11, ''); book(d + 1, 15, d + 3, 'online');
+      pass('R2', d + 3, 12, 'Good interview, clear motivation to study.');
+      pass('R3', d + 4, 10, 'Documents valid, originals checked.');
     };
-    const grant = (a, day, hb) => as('thao', day, 14, 0, () => grantOffer(a, { file: offerFile(a), hb, intake: a.intake === 'other' ? '2027-10' : a.intake, note: '' }));
+    const grant = (a, day, intake = '2027-01') => as('thao', day, 14, 0, () => grantOffer(a, { file: offerFile(a), intake, note: '' }));
 
-    const bao = mk(1, 'Trần Quốc Bảo', 'bao.tranquoc@gmail.com', '2027-01', 'linh', 'ooooo', -27);
-    review(bao, -26); grant(bao, -20, true); as('linh', -2, 10, 0, () => sendOffer(bao));
-    const anh = mk(2, 'Lê Thị Minh Anh', 'minhanh.le@outlook.com', '2027-01', 'linh', 'oooor', -24); review(anh, -5);
-    const huyP = mk(3, 'Phạm Gia Huy', 'giahuy.pham@gmail.com', '2027-01', 'huy', 'ororo', -22); review(huyP, -10);
-    const van = mk(4, 'Ngô Thanh Vân', 'van.ngothanh@gmail.com', '2027-01', 'linh', 'nnnoo', -21); review(van, -18);
+    const bao = mk(1, 'Trần Quốc Bảo', 'bao.tranquoc@gmail.com', 'linh', 'ooooo', -27);
+    review(bao, -26); grant(bao, -20); as('linh', -2, 10, 0, () => sendOffer(bao));
+    const anh = mk(2, 'Lê Thị Minh Anh', 'minhanh.le@outlook.com', 'linh', 'oooor', -24); review(anh, -5);
+    const huyP = mk(3, 'Phạm Gia Huy', 'giahuy.pham@gmail.com', 'huy', 'ororo', -22); review(huyP, -10);
+    const van = mk(4, 'Ngô Thanh Vân', 'van.ngothanh@gmail.com', 'linh', 'nnnoo', -21); review(van, -18);
     as('thao', 0, 8, 40, () => grantOffer(van, { file: offerFile(van), hb: true, intake: '2027-01', note: '' }));
 
-    const phuoc = mk(5, 'Đặng Hữu Phước', 'phuoc.dang@yahoo.com', '2027-04', 'huy', 'ooooo', -19);
-    as('minh', -8, 10, 0, () => startReview(phuoc)); as('minh', -7, 11, 0, () => recordRound(phuoc, 1, 'pass', ''));
-    as('minh', -7, 15, 0, () => saveSchedule(phuoc, iv(-4, 9, 'offline'))); as('minh', -4, 11, 0, () => recordRound(phuoc, 2, 'pass', 'Meets leadership criteria.'));
+    const phuoc = mk(5, 'Đặng Hữu Phước', 'phuoc.dang@yahoo.com', 'huy', 'ooooo', -19);
+    as('minh', -8, 10, 0, () => startReview(phuoc)); as('minh', -7, 11, 0, () => recordRound(phuoc, 'R1', 'pass', ''));
+    as('minh', -7, 15, 0, () => saveSchedule(phuoc, iv(-4, 9, 'offline'))); as('minh', -4, 11, 0, () => recordRound(phuoc, 'R2', 'pass', 'Meets leadership criteria.'));
     Object.assign(phuoc.checks, { U01: 'ok', U02: 'ok', U03: 'ok', U04: 'ok', U05: 'ok', U06: 'bad', U08: 'ok' });
     phuoc.checkNotes = { U06: 'The confirmation letter has no company stamp and does not state the time in the position.' };
     phuoc.originals.U03 = { at: at(-4, 9, 50), method: 'At the interview', by: 'minh', match: true };
 
-    const linhB = mk(6, 'Bùi Khánh Linh', 'khanhlinh.bui@gmail.com', '2027-04', 'linh', 'ooroo', -15);
-    as('minh', -6, 10, 0, () => startReview(linhB)); as('minh', -4, 11, 0, () => recordRound(linhB, 1, 'pass', ''));
+    const linhB = mk(6, 'Bùi Khánh Linh', 'khanhlinh.bui@gmail.com', 'linh', 'ooroo', -15);
+    as('minh', -6, 10, 0, () => startReview(linhB)); as('minh', -4, 11, 0, () => recordRound(linhB, 'R1', 'pass', ''));
     as('minh', -3, 15, 0, () => saveSchedule(linhB, iv(1, 18, 'online')));
-    const thinh = mk(7, 'Hồ Đức Thịnh', 'thinh.hoduc@gmail.com', '2027-04', 'linh', 'ooooo', -16);
-    as('minh', -9, 10, 0, () => startReview(thinh)); as('minh', -6, 11, 0, () => recordRound(thinh, 1, 'pass', 'Clear management experience.'));
-    const han = mk(8, 'Vũ Ngọc Hân', 'ngochan.vu@gmail.com', '2027-04', 'huy', 'rnooo', -10); as('minh', -3, 10, 0, () => startReview(han));
-    const truong = mk(9, 'Mai Xuân Trường', 'truong.maixuan@gmail.com', '2027-07', 'linh', 'orrro', -6); as('minh', -4, 10, 0, () => startReview(truong));
+    const thinh = mk(7, 'Hồ Đức Thịnh', 'thinh.hoduc@gmail.com', 'linh', 'ooooo', -16);
+    as('minh', -9, 10, 0, () => startReview(thinh)); as('minh', -6, 11, 0, () => recordRound(thinh, 'R1', 'pass', 'Clear management experience.'));
+    const han = mk(8, 'Vũ Ngọc Hân', 'ngochan.vu@gmail.com', 'huy', 'rnooo', -10); as('minh', -3, 10, 0, () => startReview(han));
+    const truong = mk(9, 'Mai Xuân Trường', 'truong.maixuan@gmail.com', 'linh', 'orrro', -6); as('minh', -4, 10, 0, () => startReview(truong));
 
-    const duyen = mk(10, 'Châu Mỹ Duyên', 'myduyen.chau@gmail.com', '2027-07', 'huy', 'ooonr', -12, { noEnglish: true });
-    as('minh', -11, 10, 0, () => startReview(duyen)); as('minh', -10, 11, 0, () => recordRound(duyen, 1, 'pass', ''));
-    as('minh', -10, 15, 0, () => saveSchedule(duyen, iv(-7, 10, 'online'))); as('minh', -7, 11, 0, () => recordRound(duyen, 2, 'pass', ''));
-    Object.assign(duyen.checks, { U01: 'ok', U02: 'ok', U03: 'ok', U04: 'ok', U05: 'missing', U06: 'ok', U08: 'ok' });
-    as('minh', -5, 15, 0, () => requestDocs(duyen, [{ code: 'U05', reason: 'Please submit your English certificate. It is required before the offer review.' }], 'You stated you plan to take the IELTS on 15/12/2026. Please submit the certificate once you have the result.'));
+    const duyen = mk(10, 'Châu Mỹ Duyên', 'myduyen.chau@gmail.com', 'huy', 'ooonx', -12, { missing: ['U06'] });
+    as('minh', -11, 10, 0, () => startReview(duyen)); as('minh', -10, 11, 0, () => recordRound(duyen, 'R1', 'pass', ''));
+    as('minh', -10, 15, 0, () => saveSchedule(duyen, iv(-7, 10, 'online'))); as('minh', -7, 11, 0, () => recordRound(duyen, 'R2', 'pass', ''));
+        as('minh', -5, 15, 0, () => requestDocs(duyen, [{ code: 'U05', reason: 'Please submit your English certificate. It is required before the offer review.' }, { code: 'U06', reason: 'Proof of position is missing.' }], 'You stated you plan to take the IELTS on 15/12/2026. Please submit the certificate once you have the result.'));
 
-    const dat = mk(11, 'Lý Thành Đạt', 'thanhdat.ly@gmail.com', '2027-07', 'linh', 'ooooo', -18);
-    as('minh', -15, 10, 0, () => startReview(dat)); as('minh', -14, 11, 0, () => recordRound(dat, 1, 'pass', ''));
-    as('minh', -14, 15, 0, () => saveSchedule(dat, iv(-11, 10, 'offline'))); as('minh', -11, 11, 0, () => recordRound(dat, 2, 'pass', ''));
+    const dat = mk(11, 'Lý Thành Đạt', 'thanhdat.ly@gmail.com', 'linh', 'ooooo', -18);
+    as('minh', -15, 10, 0, () => startReview(dat)); as('minh', -14, 11, 0, () => recordRound(dat, 'R1', 'pass', ''));
+    as('minh', -14, 15, 0, () => saveSchedule(dat, iv(-11, 10, 'offline'))); as('minh', -11, 11, 0, () => recordRound(dat, 'R2', 'pass', ''));
     Object.assign(dat.checks, { U01: 'ok', U02: 'ok', U03: 'ok', U04: 'ok', U05: 'ok', U06: 'bad', U08: 'ok' });
     ['U03', 'U04'].forEach(c => { dat.originals[c] = { at: at(-11, 10, 50), method: 'At the interview', by: 'minh', match: true }; });
     let rDat; as('minh', -3, 10, 0, () => { rDat = requestDocs(dat, [{ code: 'U06', reason: 'File is blurry; the job title is unreadable.' }], ''); });
     as('applicant', 0, 8, 15, () => applicantSubmit(dat, rDat, [{ code: 'U06', name: 'new-hr-confirmation.pdf', size: 420000 }]));
 
-    mk(12, 'Nguyễn Hoàng Phúc', 'phuc.nguyenhoang@gmail.com', '2027-10', 'linh', 'ooooo', 0);
-    mk(13, 'Đinh Bảo Ngọc', 'baongoc.dinh@gmail.com', 'other', null, 'nnnon', -4);
+    mk(12, 'Nguyễn Hoàng Phúc', 'phuc.nguyenhoang@gmail.com', 'linh', 'ooooo', 0);
+    mk(13, 'Đinh Bảo Ngọc', 'baongoc.dinh@gmail.com', null, 'nnnon', -4);
 
-    const qminh = mk(14, 'Tạ Quang Minh', 'quangminh.ta@gmail.com', '2027-01', 'linh', 'ronoo', -25);
-    as('minh', -24, 10, 0, () => startReview(qminh)); as('minh', -23, 11, 0, () => recordRound(qminh, 1, 'pass', ''));
+    const qminh = mk(14, 'Tạ Quang Minh', 'quangminh.ta@gmail.com', 'linh', 'ronoo', -25);
+    as('minh', -24, 10, 0, () => startReview(qminh)); as('minh', -23, 11, 0, () => recordRound(qminh, 'R1', 'pass', ''));
     as('minh', -23, 15, 0, () => saveSchedule(qminh, iv(-20, 10, 'online')));
-    as('minh', -20, 11, 0, () => recordRound(qminh, 2, 'fail', 'Not enough substantive management experience; motivation unclear.'));
+    as('minh', -20, 11, 0, () => recordRound(qminh, 'R2', 'fail', 'Not enough substantive management experience; motivation unclear.'));
 
-    const thao = mk(15, 'Hà Phương Thảo', 'phuongthao.ha@gmail.com', '2027-04', 'huy', 'ooroo', -20);
+    const thao = mk(15, 'Hà Phương Thảo', 'phuongthao.ha@gmail.com', 'huy', 'ooroo', -20);
     as('minh', -18, 10, 0, () => startReview(thao));
     as('minh', -9, 14, 0, () => requestDocs(thao, [{ code: 'U04', reason: 'Transcript is missing page 2.' }, { code: 'U06', reason: 'A confirmation letter stating the time as Leader is required.' }], ''));
 
-    const phuc = mk(16, 'Trương Gia Phúc', 'phuc.truong@gmail.com', '2027-01', 'huy', 'ooooo', -30);
-    review(phuc, -29); grant(phuc, -24, false); as('huy', -23, 10, 0, () => sendOffer(phuc));
+    const phuc = mk(16, 'Trương Gia Phúc', 'phuc.truong@gmail.com', 'huy', 'ooooo', -30);
+    review(phuc, -29); grant(phuc, -24); as('huy', -23, 10, 0, () => sendOffer(phuc));
     as('huy', -2, 11, 0, () => requestOfferRevise(phuc, 'Applicant has a competing offer from another university and wants a scholarship review.', { name: 'competing-offer.png', size: 310000 }));
-    const pmai = mk(17, 'Ngô Phương Mai', 'mai.ngo@gmail.com', '2027-01', 'huy', 'ooroo', -32);
-    review(pmai, -31); grant(pmai, -26, false); as('huy', -25, 10, 0, () => sendOffer(pmai));
+    const pmai = mk(17, 'Ngô Phương Mai', 'mai.ngo@gmail.com', 'huy', 'ooroo', -32);
+    review(pmai, -31); grant(pmai, -26); as('huy', -25, 10, 0, () => sendOffer(pmai));
     as('huy', -12, 10, 0, () => requestOfferRevise(pmai, 'Applicant asks for a higher scholarship.', null));
     as('thao', -10, 15, 0, () => decideRevise(pmai, false, 'The university keeps the original scholarship level.', null));
-    const tha = mk(18, 'Hoàng Thu Hà', 'ha.hoang@gmail.com', '2027-01', 'linh', 'ooooo', -34);
-    review(tha, -33); grant(tha, -28, true); as('linh', -27, 10, 0, () => sendOffer(tha)); as('linh', -24, 10, 0, () => acceptOffer(tha, ''));
-    const quan = mk(19, 'Đỗ Hải Quân', 'quan.do@gmail.com', '2027-01', 'linh', 'ooooo', -36);
-    review(quan, -35); grant(quan, -30, false); as('linh', -29, 10, 0, () => sendOffer(quan)); as('linh', -20, 10, 0, () => rejectOffer(quan, 'COMPETITOR', 'Chose another university’s programme.'));
-    const hung = mk(20, 'Võ Gia Hưng', 'hung.vo@gmail.com', '2027-04', 'huy', 'nnnon', -28);
+    const tha = mk(18, 'Hoàng Thu Hà', 'ha.hoang@gmail.com', 'linh', 'ooooo', -34);
+    review(tha, -33); grant(tha, -28); as('linh', -27, 10, 0, () => sendOffer(tha)); as('linh', -24, 10, 0, () => acceptOffer(tha, ''));
+    const quan = mk(19, 'Đỗ Hải Quân', 'quan.do@gmail.com', 'linh', 'ooooo', -36);
+    review(quan, -35); grant(quan, -30); as('linh', -29, 10, 0, () => sendOffer(quan)); as('linh', -20, 10, 0, () => rejectOffer(quan, 'COMPETITOR', 'Chose another university’s programme.'));
+    const hung = mk(20, 'Võ Gia Hưng', 'hung.vo@gmail.com', 'huy', 'nnnon', -28);
     review(hung, -27); as('thao', -21, 15, 0, () => rejectFinal(hung, 'The university is not granting an offer this round: management experience does not meet requirements.'));
 
-    // PSO MBA: cùng workflow, mã hồ sơ PMBA, Sale riêng (Mai Ho) và Sale làm chung 2 brand (Linh Tran)
+    // PSO MBA: cùng workflow, mã hồ sơ PSOMBA, Sale riêng (Mai Ho) và Sale làm chung 2 brand (Linh Tran)
     const P = { brand: 'pso' };
-    mk(1, 'Nguyễn Thu Trang', 'thutrang.nguyen@gmail.com', '2027-04', 'mai', 'ooooo', -1, P);
-    const pViet = mk(2, 'Lâm Quốc Việt', 'viet.lamquoc@gmail.com', '2027-04', 'mai', 'oroor', -7, P); as('minh', -3, 10, 0, () => startReview(pViet));
-    const pChau = mk(3, 'Phan Minh Châu', 'minhchau.phan@gmail.com', '2027-04', 'linh', 'ooroo', -12, P);
-    as('minh', -8, 10, 0, () => startReview(pChau)); as('minh', -6, 11, 0, () => recordRound(pChau, 1, 'pass', ''));
-    as('minh', -5, 15, 0, () => saveSchedule(pChau, iv(2, 9, 'offline')));
-    const pTuan = mk(4, 'Kiều Anh Tuấn', 'anhtuan.kieu@gmail.com', '2027-01', 'mai', 'ooooo', -14, P); review(pTuan, -6);
-    const pYen = mk(5, 'Đoàn Thị Yến', 'yen.doan@gmail.com', '2027-01', 'mai', 'ooooo', -28, P);
-    review(pYen, -27); grant(pYen, -21, true); as('mai', -3, 10, 0, () => sendOffer(pYen));
-    const pLong = mk(6, 'Trịnh Bảo Long', 'baolong.trinh@gmail.com', '2027-01', 'linh', 'ooooo', -33, P);
-    review(pLong, -32); grant(pLong, -26, false); as('linh', -25, 10, 0, () => sendOffer(pLong)); as('linh', -19, 10, 0, () => acceptOffer(pLong, ''));
-    const pNam = mk(7, 'Lưu Hải Nam', 'hainam.luu@gmail.com', '2027-04', 'mai', 'nnnon', -11, P);
-    as('minh', -9, 10, 0, () => startReview(pNam)); as('minh', -8, 11, 0, () => recordRound(pNam, 1, 'fail', 'No bachelor’s degree, only a college diploma.'));
+    mk(1, 'Nguyễn Thu Trang', 'thutrang.nguyen@gmail.com', 'mai', { awaiting: true, work: 'graduate' }, -1, Object.assign({ missing: ['U05'] }, P));
+    const pViet = mk(2, 'Lâm Quốc Việt', 'viet.lamquoc@gmail.com', 'mai', { other: true, exempt: true }, -7, Object.assign({ missing: ['U06'] }, P)); as('minh', -3, 10, 0, () => startReview(pViet));
+    const pChau = mk(3, 'Phan Minh Châu', 'minhchau.phan@gmail.com', 'linh', { eng: 'vstep' }, -12, P);
+    as('minh', -8, 10, 0, () => startReview(pChau));
+    as('minh', -3, 11, 0, () => requestDocs(pChau, [{ code: 'U05', reason: 'The scan is blurry; the VSTEP level and issuer cannot be read.' }], ''));
+    const pTuan = mk(4, 'Kiều Anh Tuấn', 'anhtuan.kieu@gmail.com', 'mai', { eng: 'none' }, -14, P); review(pTuan, -6);
+    const pYen = mk(5, 'Đoàn Thị Yến', 'yen.doan@gmail.com', 'mai', {}, -28, P);
+    review(pYen, -27); grant(pYen, -21); as('mai', -3, 10, 0, () => sendOffer(pYen));
+    const pLong = mk(6, 'Trịnh Bảo Long', 'baolong.trinh@gmail.com', 'linh', { work: 'self' }, -33, P);
+    review(pLong, -32); grant(pLong, -26); as('linh', -25, 10, 0, () => sendOffer(pLong)); as('linh', -19, 10, 0, () => acceptOffer(pLong, ''));
+    const pNam = mk(7, 'Lưu Hải Nam', 'hainam.luu@gmail.com', 'mai', { score: '5.0', sub: { L: '5.0', R: '5.5', W: '4.5', S: '5.0' } }, -11, P);
+    as('minh', -9, 10, 0, () => startReview(pNam)); as('minh', -8, 11, 0, () => recordRound(pNam, 'R1', 'fail', 'The university is not recognised by Western Sydney University Vietnam, and IELTS 5.0 is below the entry level.'));
 
     // MBA Talent: Sale Huy Nguyen (làm chung Western MBA) và Linh Tran không được giao brand này
     const T = { brand: 'talent' };
-    mk(1, 'Phạm Ngọc Diệp', 'ngocdiep.pham@gmail.com', '2027-04', 'huy', 'oooro', -2, T);
-    const tKhoa = mk(2, 'Trần Đăng Khoa', 'dangkhoa.tran@gmail.com', '2027-04', 'huy', 'ooooo', -9, T);
-    as('minh', -6, 10, 0, () => startReview(tKhoa)); as('minh', -5, 11, 0, () => recordRound(tKhoa, 1, 'pass', ''));
-    const tLan = mk(3, 'Võ Hoàng Lan', 'hoanglan.vo@gmail.com', '2027-01', 'huy', 'ooooo', -16, T); review(tLan, -9);
-    const tSon = mk(4, 'Nguyễn Thái Sơn', 'thaison.nguyen@gmail.com', '2027-01', 'huy', 'ooooo', -26, T);
-    review(tSon, -25); grant(tSon, -19, true); as('huy', -18, 10, 0, () => sendOffer(tSon)); as('huy', -12, 10, 0, () => acceptOffer(tSon, ''));
-    mk(5, 'Lê Bảo Châu', 'baochau.le@gmail.com', '2027-07', null, 'rnooo', -1, T);
+    mk(1, 'Phạm Ngọc Diệp', 'ngocdiep.pham@gmail.com', 'huy', { type: 'independent' }, -2, T);
+    const tKhoa = mk(2, 'Trần Đăng Khoa', 'dangkhoa.tran@gmail.com', 'huy', { type: 'nominated', other: true }, -9, T);
+    as('minh', -6, 10, 0, () => startReview(tKhoa)); as('minh', -5, 11, 0, () => recordRound(tKhoa, 'R0', 'pass', 'Shortlisted.'));
+    const tLan = mk(3, 'Võ Hoàng Lan', 'hoanglan.vo@gmail.com', 'huy', { type: 'nominated', eng: 'none' }, -16, T); review(tLan, -9);
+    const tSon = mk(4, 'Nguyễn Thái Sơn', 'thaison.nguyen@gmail.com', 'huy', { type: 'independent' }, -26, T);
+    review(tSon, -25); grant(tSon, -19); as('huy', -18, 10, 0, () => sendOffer(tSon)); as('huy', -12, 10, 0, () => acceptOffer(tSon, ''));
+    mk(5, 'Lê Bảo Châu', 'baochau.le@gmail.com', null, { type: 'nominated', score: '6.0', sub: { L: '6.5', R: '6.0', W: '5.0', S: '6.0' } }, -1, Object.assign({ missing: ['U12'] }, T));
+
+    const tHuong = mk(6, 'Bùi Thu Hương', 'thuhuong.bui@gmail.com', 'huy', { type: 'independent' }, -14, T);
+    as('minh', -12, 10, 0, () => startReview(tHuong)); as('minh', -11, 11, 0, () => recordRound(tHuong, 'R0', 'pass', 'Shortlisted.'));
+    as('minh', -11, 14, 0, () => saveSchedule(tHuong, iv(-6, 9, 'online'))); as('minh', -6, 13, 0, () => recordRound(tHuong, 'R1', 'pass', 'Listens well and moves the group forward.'));
+    as('minh', -5, 10, 0, () => saveSchedule(tHuong, iv(2, 14, 'online')));
 
     CLOCK = null;
     S.notifs.forEach(n => { if (calDays(n.at, TODAY.toISOString()) > 2) n.read = true; });
@@ -395,7 +433,7 @@
     return {
       start: (ad || r === 'academic') && st === 'NEW',
       round: (ad || r === 'academic') && st === 'REVIEW',
-      docs: (ad || r === 'academic') && st === 'REVIEW' && (a.sub === 'R1' || a.sub === 'R3') && a.revisions.length < CONFIG.maxDocRevisions,
+      docs: (ad || r === 'academic') && st === 'REVIEW' && rdOf(a, a.sub).docs && a.revisions.length < CONFIG.maxDocRevisions,
       docsManage: (ad || r === 'academic') && ((st === 'REVISE' && a.sub === 'DOCS') || st === 'RESUB'),
       approve: (ad || r === 'operation') && st === 'APPROVAL',
       send: (ad || sale) && st === 'OFFER_GRANTED',
@@ -477,7 +515,7 @@
     const body = r === 'app' ? (fa && inScope(fa) ? detailPage(fa) : noAccessPage()) : r === 'calendar' ? calendarPage() : r === 'workflow' ? workflowPage() : r === 'config' && role() === 'admin' ? configPage() : listPage();
     $('#app').innerHTML = shell(r, body, arg);
     bindTable();
-    document.title = (fa && inScope(fa) ? `${arg} · ${fa.name}` : { calendar: 'Interview calendar', workflow: 'Workflow & rules', config: 'Settings' }[r] || 'Applications') + ' – MBA Admissions CRM';
+    document.title = (fa && inScope(fa) ? `${arg} · ${fa.name}` : { calendar: 'Interviews & sessions', workflow: 'Workflow & rules', config: 'Settings' }[r] || 'Applications') + ' – MBA Admissions CRM';
   }
 
   const noAccessPage = () => `<div class="card"><div class="card-b stack"><h1>Can’t open this application</h1><p>The application doesn’t exist, or it belongs to a brand your account hasn’t been assigned. Contact an Admin if you need access.</p><div><a class="btn" href="#/list">Back to applications</a></div></div></div>`;
@@ -533,9 +571,9 @@
   };
   function shell(r, body, arg) {
     const q = pool().filter(needsAction).length;
-    const toSchedule = pool().filter(a => a.task === 'REVIEW' && a.sub === 'R2' && !a.interview).length;
+    const waitN = pool().filter(toSchedule).length;
     const nav = [['list', 'Applications', ICON.list, role() === 'admin' ? '' : q]];
-    if (['academic', 'admin'].includes(role())) nav.push(['calendar', 'Interview calendar', ICON.cal, toSchedule]);
+    if (['academic', 'admin'].includes(role())) nav.push(['calendar', 'Interviews & sessions', ICON.cal, waitN]);
     nav.push(['workflow', 'Workflow & rules', ICON.flow, '']);
     if (role() === 'admin') nav.push(['config', 'Settings', ICON.cog, '']);
     const crumbs = r === 'app' ? `<a href="#/list">Applications</a> / <b>${esc(arg)}</b>` : `<b>${esc((nav.find(n => n[0] === r) || nav[0])[1])}</b>`;
@@ -574,61 +612,84 @@
     ['queue', 'My queue', a => needsAction(a), r => r !== 'admin'],
     ['mine', 'My leads', a => a.sale === me(), r => r === 'sale'],
     ['all', 'All', () => true],
-    ['schedule', 'Awaiting interview scheduling', a => a.task === 'REVIEW' && a.sub === 'R2' && !a.interview, r => r === 'academic' || r === 'admin'],
+    ['schedule', 'Awaiting scheduling', toSchedule, r => r === 'academic' || r === 'admin'],
     ['sla', 'Over SLA', a => sla(a).st === 'over'],
     ['closed', 'Closed', a => isClosed(a)],
   ];
   const visibleViews = () => VIEWS.filter(v => !v[3] || v[3](role()));
-  const PIPE = [['NEW', 'New', 'c-new'], ['REVIEW:R1', 'Round 1', 'c-review'], ['REVIEW:R2', 'Round 2', 'c-review'], ['REVIEW:R3', 'Round 3', 'c-review'], ['REVISE:DOCS|RESUB', 'Document request', 'c-applicant'], ['APPROVAL', 'Awaiting offer approval', 'c-approval'], ['OFFER_GRANTED|OFFER_SENT|REVISE:OFFER|REVISION_REJECTED', 'Offer in progress', 'c-offer'], ['OFFER_ACCEPTED|OFFER_REJECTED|REJECTED', 'Closed', 'c-final']];
-  const pipeMatch = (key, a) => key.split('|').some(k => { const [t, s] = k.split(':'); return a.task === t && (!s || a.sub === s); });
+  // 1 brand: đúng các vòng của brand đó. Nhiều brand: gom theo loại việc vì số vòng khác nhau.
+  const KIND = { form: 'Application review', session: 'Interviews & sessions', docs: 'Document validation' };
+  const pipeOf = () => {
+    const bs = ui.brand ? [ui.brand] : myBrands();
+    const mid = bs.length === 1 ? FORM.ROUNDS[bs[0]].map(x => [`REVIEW:${x.k}`, x.t, 'c-review'])
+      : Object.keys(KIND).filter(k => bs.some(b => FORM.ROUNDS[b].some(x => x.kind === k))).map(k => [`REVIEW#${k}`, KIND[k], 'c-review']);
+    return [['NEW', 'New', 'c-new'], ...mid, ['REVISE:DOCS|RESUB', 'Document request', 'c-applicant'], ['APPROVAL', 'Awaiting offer approval', 'c-approval'], ['OFFER_GRANTED|OFFER_SENT|REVISE:OFFER|REVISION_REJECTED', 'Offer in progress', 'c-offer'], ['OFFER_ACCEPTED|OFFER_REJECTED|REJECTED', 'Closed', 'c-final']];
+  };
+  const pipeMatch = (key, a) => key.split('|').some(k => { if (k.startsWith('REVIEW#')) return a.task === 'REVIEW' && curRd(a).kind === k.slice(7); const [t, s] = k.split(':'); return a.task === t && (!s || a.sub === s); });
   const ROLE_MSG = {
     sale: 'You can view every application, but only act on leads assigned to you: send the offer email, record the applicant’s reply, request an offer revision.',
-    academic: 'Start review and submit the result of each round. You are also notified of offer revision requests and when an applicant responds to an offer.',
-    operation: 'Receive applications that passed all 3 rounds, grant or reject offers, and decide on offer revision requests.',
+    academic: 'Start review and submit the result of each review stage. You are also notified of offer revision requests and when an applicant responds to an offer.',
+    operation: 'Receive applications that passed every review stage, grant or reject offers, and decide on offer revision requests.',
     admin: 'Admin: full access, including changing any status and the Assigned Sale.',
   };
 
 
   function listPage() {
-    const views = visibleViews();
+    const views = visibleViews(), PIPE = pipeOf();
     if (!views.some(v => v[0] === ui.view)) ui.view = views[0][0];
     const view = views.find(v => v[0] === ui.view);
     let rows = pool().filter(view[2]);
     if (ui.task) rows = rows.filter(a => pipeMatch(ui.task, a));
-    if (ui.intake) rows = rows.filter(a => a.intake === ui.intake);
-    if (ui.q) { const q = ui.q.toLowerCase(); rows = rows.filter(a => [a.code, a.name, a.email, a.ans.A03].join(' ').toLowerCase().includes(q)); }
+    if (ui.intake) rows = rows.filter(a => (a.intake || 'none') === ui.intake);
+    const profs = FORM.PROFILE.filter(p => !p[3] || p[3].some(b => ui.brand ? b === ui.brand : myBrands().includes(b)));
+    if (!profs.some(p => p[0] === ui.prof)) ui.prof = '';
+    if (ui.prof) rows = rows.filter(profs.find(p => p[0] === ui.prof)[2]);
+    if (ui.q) { const q = ui.q.toLowerCase(); rows = rows.filter(a => `${a.code} ${a.name} ${a.email} ${FORM.phone(a.ans.A03)} ${a.ans.A03.num.replace(/ /g, '')} 0${a.ans.A03.num.replace(/ /g, '')}`.toLowerCase().includes(q)); }
     rows.sort((x, y) => new Date(y.since) - new Date(x.since));
     return `
       <div class="row"><div><h1>Applications${ui.brand ? ' ' + esc(BRANDS[ui.brand].name) : myBrands().length === 1 ? ' ' + esc(BRANDS[myBrands()[0]].name) : ''}</h1><p class="muted">${ROLE_MSG[role()]}</p></div></div>
 
       <div class="stackbar" aria-hidden="true">${PIPE.map(([k, l, c]) => { const n = pool().filter(a => pipeMatch(k, a)).length; return n ? `<i class="${c}" style="flex:${n}" title="${l}: ${n}"></i>` : ''; }).join('')}</div>
-      <div class="pipe" role="group" aria-label="Filter by stage">${PIPE.map(([k, l, c]) => `<button data-act="pipe" data-k="${k}" class="${c} ${ui.task === k ? 'on' : ''}" aria-pressed="${ui.task === k}"><span class="lab">${stIcon(c)}${l}</span><b>${pool().filter(a => pipeMatch(k, a)).length}</b></button>`).join('')}</div>
+      <div class="pipe" style="--n:${PIPE.length}" role="group" aria-label="Filter by stage">${PIPE.map(([k, l, c]) => `<button data-act="pipe" data-k="${k}" class="${c} ${ui.task === k ? 'on' : ''}" aria-pressed="${ui.task === k}"><span class="lab">${stIcon(c)}${l}</span><b>${pool().filter(a => pipeMatch(k, a)).length}</b></button>`).join('')}</div>
       <div class="views" role="group" aria-label="Preset filters">${views.map(([k, l, f]) => `<button data-act="view" data-k="${k}" class="${ui.view === k ? 'on' : ''}" aria-pressed="${ui.view === k}">${l}<i>${pool().filter(f).length}</i></button>`).join('')}</div>
       <div class="card">
         <div class="filters">
           <label class="sr" for="q">Search applications</label><input type="search" id="q" data-input="q" placeholder="Search application code, name, email, phone" value="${esc(ui.q)}">
-          <select data-change="intake" aria-label="Filter by intake"><option value="">All intakes</option>${Object.entries(CONFIG.intakes).map(([k, l]) => `<option value="${k}" ${ui.intake === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select data-change="prof" aria-label="Filter by applicant profile"><option value="">All profiles</option>${profs.map(([k, l]) => `<option value="${k}" ${ui.prof === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select data-change="intake" aria-label="Filter by intake"><option value="">All intakes</option><option value="none" ${ui.intake === 'none' ? 'selected' : ''}>Intake not set</option>${Object.entries(CONFIG.intakes).map(([k, l]) => `<option value="${k}" ${ui.intake === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
           ${ui.task ? `<button class="btn sm" data-act="pipe" data-k="${ui.task}">Clear status filter ✕</button>` : ''}
           <span class="spacer"></span><p class="small muted" aria-live="polite">${rows.length} applications<span class="scroll-hint"> · scroll sideways →</span></p>${role() === 'sale' ? '' : '<button class="btn sm" data-act="export">Export Excel</button>'}
         </div>
-        ${rows.length ? `<div class="tblwrap"><div class="tbl" tabindex="0" role="region" aria-label="Applications table, scroll sideways for more columns"><table class="t"><caption class="sr">Application list, ${rows.length} results. Select an application code to open details.</caption><thead><tr><th scope="col">Application code</th><th scope="col">Applicant</th><th scope="col">Intake · submitted</th><th scope="col">Status</th><th scope="col">3 rounds</th><th scope="col">Assigned Sale</th><th scope="col">Time in status</th></tr></thead><tbody>
+        ${rows.length ? `<div class="tblwrap"><div class="tbl" tabindex="0" role="region" aria-label="Applications table, scroll sideways for more columns"><table class="t"><caption class="sr">Application list, ${rows.length} results. Select an application code to open details.</caption><thead><tr><th scope="col">Application code</th><th scope="col">Applicant</th><th scope="col">Applicant profile</th><th scope="col">Submitted · intake</th><th scope="col">Status</th><th scope="col">Review stages</th><th scope="col">Assigned Sale</th><th scope="col">Time in status</th></tr></thead><tbody>
           ${rows.map(a => `<tr data-go="${a.code}">
             <td class="mono nw"><a class="code" href="#/app/${a.code}">${a.code}</a>${myBrands().length > 1 ? `<div class="bname">${esc(brandOf(a).name)}</div>` : ''}</td>
             <td><div class="who"><div><b>${esc(a.name)}</b><span>${esc(a.email)}</span></div></div></td>
-            <td class="nw">${esc(a.intake === 'other' ? `Other (${a.ans.I03})` : CONFIG.intakes[a.intake].replace('Intake ', ''))}<div class="small muted mono">${fD(a.submittedAt)}</div></td>
-            <td class="st">${chip(a)}${a.sub && a.task !== 'REVIEW' ? `<div class="sub">${esc(subLabel(a))}</div>` : ''}${tags(a)}</td>
+            <td class="prof">${esc(FORM.summary(a))}<div class="small muted">${esc(FORM.englishText(a))}${checkCount(a)}</div></td>
+            <td class="nw"><span class="mono">${fD(a.submittedAt)}</span><div class="small muted">${a.intake ? esc(CONFIG.intakes[a.intake]) : 'Intake not set'}</div></td>
+            <td class="st">${chip(a)}${statusSub(a)}${tags(a)}</td>
             <td class="nw">${roundPills(a)}</td>
             <td class="small nw">${a.sale ? `${esc(uname(a.sale))}${a.sale === me() ? ' <span class="chip outline">You</span>' : ''}` : '<span class="muted">Unassigned</span>'}</td>
             <td class="nw">${slaCell(a)}</td></tr>`).join('')}
         </tbody></table></div></div>` : '<div class="empty">No applications match the filters.</div>'}
       </div>`;
   }
+  const checkCount = a => { const k = FORM.checks(a).filter(c => ['review', 'no'].includes(c.st)).length; return k ? ` · <span class="ck">${k} to check</span>` : ''; };
+  // Dòng phụ dưới chip trạng thái: icon (i) + nhãn; hover/focus hiện lý do của lần đổi trạng thái gần nhất.
+  function lastStatus(a) { for (let i = a.history.length - 1; i >= 0; i--) if (a.history[i].status) return a.history[i]; return null; }
+  function statusSub(a) {
+    const h = lastStatus(a);
+    const label = a.sub && a.task !== 'REVIEW' ? subLabel(a) : h ? `By ${uname(h.by)}` : '';
+    if (!h) return label ? `<div class="sub">${esc(label)}</div>` : '';
+    const tip = `${h.note || 'No reason recorded.'}\n${uname(h.by)} · ${fDT(h.at)}`;
+    return `<div class="sub"><button type="button" class="info-i" data-tip="${esc(tip)}" aria-label="Why ${esc(fullLabel(a))}: ${esc(h.note || 'No reason recorded.')}"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="4.9" r=".85" fill="currentColor"/></svg></button><span>${esc(label)}</span></div>`;
+  }
   function tags(a) {
     const t = [];
     const r = openRev(a);
     if (r && revExpired(r)) t.push('<span class="chip no">Link expired</span>');
     else if (r) t.push(`<span class="chip outline">Expires ${fD(r.expires)}</span>`);
-    if (a.task === 'REVIEW' && a.sub === 'R2') t.push(a.interview ? `<span class="chip outline">Interview ${fD(a.interview.at)} ${fT(a.interview.at)}</span>` : '<span class="chip review">Awaiting scheduling</span>');
+    const ss = curSession(a);
+    if (ss || toSchedule(a)) t.push(ss ? `<span class="chip outline">${cap(curRd(a).noun)} ${fD(ss.at)} ${fT(ss.at)}</span>` : '<span class="chip review">Awaiting scheduling</span>');
     return t.length ? `<div class="row" style="margin-top:4px;gap:4px">${t.join('')}</div>` : '';
   }
 
@@ -643,7 +704,7 @@
     return `
       <section class="card dcard" aria-labelledby="who-h">
         <div class="dtop">
-          <div class="who-name"><h1 id="who-h">${esc(a.name)}</h1><div class="row"><span class="chip outline mono">${a.code}</span>${brandChip(a)}<span class="muted">${esc(a.email)}</span></div></div>
+          <div class="who-name"><h1 id="who-h">${esc(a.name)}</h1><div class="row"><span class="chip outline mono">${a.code}</span>${brandChip(a)}${a.brand === 'talent' ? `<span class="chip outline">${a.ans.I02 === 'nominated' ? 'Company-nominated' : 'Independent'}</span>` : ''}<span class="muted">${esc(a.email)}</span></div></div>
           <div class="stbox ${tone}" role="group" aria-label="Current status">
             <div class="st-task">${stIcon(tone)}${esc(taskLabel(a))}</div>
             ${a.sub ? `<div class="st-sub">${esc(subLabel(a))}</div>` : ''}
@@ -651,13 +712,13 @@
           </div>
         </div>
         <dl class="facts">
-          <div><dt>Intake</dt><dd>${esc(a.intake === 'other' ? `Other · preferred ${a.ans.I03}` : CONFIG.intakes[a.intake].replace('Intake ', ''))}</dd></div>
+          <div><dt>Intake</dt><dd>${a.intake ? esc(intakeText(a.intake)) : '<span class="sub">Set with the offer</span>'}</dd></div>
           <div><dt>Submitted</dt><dd>${fD(a.submittedAt)} <span class="sub">${fT(a.submittedAt)}</span></dd></div>
           <div><dt>Reviewer (Academic)</dt><dd>${a.academic ? esc(uname(a.academic)) : '<span class="sub">Not started</span>'}</dd></div>
           <div><dt>Assigned Sale</dt><dd>${a.sale ? esc(uname(a.sale)) : '<span class="sub">Unassigned</span>'}</dd></div>
           <div><dt>In current status</dt><dd class="slabadge">${s.days} ${s.days === 1 ? 'day' : 'days'}${s.lim != null ? ` / ${s.lim}` : ''} ${slaChip}</dd></div>
         </dl>
-        <ol class="stepper ${tone}" aria-label="Application progress">${STEPS.map(([k, l, d], i) => { const cls = i < idx ? 'done' : i === idx ? 'cur' : ''; return `<li class="s ${cls}" ${i === idx ? 'aria-current="step"' : ''}><span class="sr">${i < idx ? 'Done: ' : i === idx ? 'Current: ' : 'Upcoming: '}</span>${k === 'END' && endLabel ? endLabel : l}${d ? `<em>${k === 'END' && endLabel ? 'Closed' : d}</em>` : ''}</li>`; }).join('')}</ol>
+        <ol class="stepper ${tone}" aria-label="Application progress">${stepsOf(a).map(([k, l, d], i) => { const cls = i < idx ? 'done' : i === idx ? 'cur' : ''; return `<li class="s ${cls}" ${i === idx ? 'aria-current="step"' : ''}><span class="sr">${i < idx ? 'Done: ' : i === idx ? 'Current: ' : 'Upcoming: '}</span>${k === 'END' && endLabel ? endLabel : l}${d ? `<em>${k === 'END' && endLabel ? 'Closed' : d}</em>` : ''}</li>`; }).join('')}</ol>
       </section>
       <div class="dgrid">
         <div class="card">
@@ -671,69 +732,74 @@
       </div>`;
   }
 
-  const DOC_EN = { U01: 'ID photo', U02: 'CV / Resume', U03: 'Degree certificate', U04: 'Transcript', U05: 'English certificate', U06: 'Proof of employment', U07: 'Other documents', U08: 'Scholarship letter' };
   const REASON_EN = { FIN: 'Finance / tuition', LOC: 'Location does not suit', ABROAD: 'Prefers studying abroad', QUALITY: 'Programme below expectations', COMPETITOR: 'Chose another school', INTERNAL: 'Switched to another ISB programme', MAJOR: 'Major does not fit', BRAND: 'School brand / reputation', FAMILY: 'Needs to discuss with family' };
-  const stageEn = t => !t ? '' : t.replace(/^Rớt Round (\d)$/, 'Failed Round $1').replace('Từ chối ở bước duyệt offer', 'Rejected at offer approval').replace('Admin đặt trạng thái', 'Set by Admin');
-  const methodEn = t => t === 'Tại buổi phỏng vấn' ? 'At the interview' : t;
+  const stageEn = t => t || '';
   const CHECK_TXT = { ok: 'Valid', bad: 'Invalid', missing: 'Missing' };
   const revStatusChip = r => r.status === 'done' ? '<span class="chip ok">Submitted by applicant</span>' : r.status === 'expired' ? '<span class="chip no">Link expired</span>' : r.status === 'revoked' ? '<span class="chip">Replaced by new link</span>' : revExpired(r) ? '<span class="chip no">Link expired</span>' : `<span class="chip review">Waiting · ${Math.max(0, calDays(now(), r.expires))} days left</span>`;
-  function availGrid(a) {
-    const has = (t, d) => a.ans.Q10.some(([x, y]) => x === t && y === d);
-    return `<div class="avail" style="max-width:300px"><div class="h"></div><div class="h">Weekday</div><div class="h">Weekend</div>${[['morning', 'Morning'], ['afternoon', 'Afternoon'], ['evening', 'Evening']].map(([t, l]) => `<div class="h">${l}</div>${['weekday', 'weekend'].map(d => `<div class="${has(t, d) ? 'y' : ''}">${has(t, d) ? '✓' : '–'}</div>`).join('')}`).join('')}</div>`;
-  }
+  // Form không hỏi khung giờ phỏng vấn: hiện kênh liên hệ để Academic hẹn giờ với ứng viên
+  const contactBox = a => `<dl class="kv sm"><dt>Mobile</dt><dd>${esc(FORM.phone(a.ans.A03))}${a.ans.P10 ? ' <span class="chip outline">Zalo</span>' : ''}</dd><dt>Email</dt><dd>${esc(a.email)}</dd></dl>`;
 
   const fileRow = (f, cl, tag) => `<div class="file">${tag ? `<span class="chip outline">${tag}</span>` : ''}<a href="#" data-act="preview" data-f="${esc(f.name)}" ${cl.download ? '' : 'aria-disabled="true" class="dis"'}>${esc(f.name)}</a><span class="muted small">${kb(f.size)}${f.at ? ` · ${fD(f.at)}` : ''}</span></div>`;
 
   const TAB = {
     overview(a) {
-      const cl = can(a);
-      let h = '';
-      h += `<div class="sec" style="margin-top:0;padding-top:0;border-top:0"><h3>Ownership</h3><dl class="kv">
+      const cl = can(a), s = a.ans, req = FORM.docsOf(a).filter(d => d.required), miss = missingDocs(a);
+      const kv = rows => `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v || '—'}</dd>`).join('')}</dl>`;
+      const ST = { ok: ['ok', 'Meets'], review: ['review', 'To check'], no: ['no', 'Below'], info: ['outline', 'Academic decides'] };
+      const src = [['Heard about us via', esc((s.Q08 || []).map(x => FORM.O.Q08[x] || x).join(', '))], ['Referred by', esc(s.Q09)]];
+      const own = a.brand === 'wmba' ? ['Scholarship and source', [['Scholarship letter', (a.docs.U08 || []).length ? 'Uploaded (U08)' : 'Missing'], ...src]]
+        : a.brand === 'pso' ? ['Exemption and source', [['Subject exemption', s.X01 === 'yes' ? `${esc(s.X03.join(', '))}<div class="small muted">Based on ${esc(s.X02.join(', '))}</div>` : 'Not requested'], ...src]]
+        : s.I02 === 'nominated' ? ['Company nomination', [['Nominated position', esc((s.W01.find(r => r.nominee) || {}).title)], ['Company', `${esc((s.W01.find(r => r.nominee) || {}).company)}<div class="small muted">${esc(s.N01.address)} · ${esc(s.N01.phone)}</div>`], ['Employer representative', `${esc(s.N02.name)}, ${esc(s.N02.title)}<div class="small muted">${esc(s.N02.email)} · ${esc(s.N02.phone)}</div>`]]]
+        : ['Recommendation', [['Recommender', `${esc(s.R01.name)}, ${esc(s.R01.title)}, ${esc(s.R01.company)}<div class="small muted">${esc([s.R01.email, s.R01.phone].filter(Boolean).join(' · '))}</div>`], ['Relationship', esc(s.R01.relation)]]];
+      return `<div class="sec"><h3>Eligibility check</h3>
+        <ul class="elig">${FORM.checks(a).map(c => `<li><div><b>${esc(c.label)}</b><p>${esc(c.value)}</p><p class="small muted">Required: ${esc(c.rule)} <span class="fc">${esc(c.src)}</span></p></div><span class="chip ${ST[c.st][0]}">${c.st === 'no' && /issing/.test(c.value) ? 'Missing' : ST[c.st][1]}</span></li>`).join('')}</ul>
+        <p class="small muted" style="margin-top:8px">Read from the ${esc(brandOf(a).name)} form answers. For reference only: Academic decides Pass or Fail.${a.brand === 'wmba' ? '' : ' The form does not ask for the field of study, and does not check whether the university is recognised or in Group 2.'}</p></div>
+      <div class="sec"><h3>Applicant</h3>${kv([['Current position', esc(FORM.currentJob(a))], ['Highest degree', esc(`${FORM.O.level[s.S01[0].level]} · ${s.S01[0].major} · ${s.S01[0].school}`)], ['Mobile', `${esc(FORM.phone(s.A03))}${s.P10 ? ' <span class="chip outline">Zalo</span>' : ''}`], ['Email', esc(a.email)], s.P09 && ['LinkedIn', esc(s.P09)]])}</div>
+      <div class="sec"><h3>${own[0]}</h3>${kv(own[1])}</div>
+      <div class="sec"><h3>Documents</h3><p>${req.length - miss.length} of ${req.length} required documents received.${miss.length ? ` Missing: <b>${miss.map(d => `${d.code} ${esc(d.label)}`).join(', ')}</b>.` : ''}</p></div>
+      <div class="sec"><h3>Ownership</h3><dl class="kv">
         <dt>Assigned Sale</dt><dd>${cl.assign ? `<label class="sr" for="assign">Assigned Sale</label><select id="assign" data-change="assign" style="max-width:260px"><option value="">Unassigned</option>${Object.entries(USERS).filter(([, u]) => u.role === 'sale' && u.brands.includes(a.brand)).map(([id, u]) => `<option value="${id}" ${a.sale === id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : esc(a.sale ? uname(a.sale) : 'Unassigned')}</dd>
         <dt>Reviewer (Academic)</dt><dd>${a.academic ? esc(uname(a.academic)) : '—'}</dd>
-        <dt>Received</dt><dd>${fDT(a.submittedAt)}</dd>
-      </dl></div>
-      <div class="sec"><h3>Quick info</h3><dl class="kv">
-        <dt>Source (Q08)</dt><dd>${esc(a.ans.Q08)}</dd><dt>Referrer (Q09)</dt><dd>${esc(a.ans.Q09 || '—')}</dd>
-        <dt>English</dt><dd>${esc(a.ans.S03)}${a.ans.S05 ? ` · ${esc(a.ans.S05)}` : ''}${a.ans.S08 ? ` · planned test ${esc(a.ans.S08)}` : ''}</dd>
-        <dt>Experience</dt><dd>Self-reported ${esc(a.ans.W02)} yrs (management ${esc(a.ans.W03)}) · system-calculated ${a.ans.expCalc.toFixed(1)} yrs (management ${a.ans.mgmtCalc.toFixed(1)})</dd>
-      </dl><p class="small muted" style="margin-top:8px">View only. Data comes from the application form and cannot be edited in the CRM.</p></div>`;
-      return h;
+        <dt>Received</dt><dd>${fDT(a.submittedAt)}</dd></dl></div>`;
     },
     form(a) {
-      const cl = can(a);
-      const p08 = cl.p08 ? (ui.reveal === a.code ? `${esc(a.ans.P08)} <span class="small muted">(logged)</span>` : `•••••••${a.ans.P08.slice(-4)} <button class="btn ghost sm" data-act="reveal">Show</button>`) : `•••••••${a.ans.P08.slice(-4)} <span class="small muted">(this role sees only the last 4 digits)</span>`;
-      const w = a.ans.W01;
-      return `
-      <p class="small muted" style="margin-bottom:12px">View only. Data is synced from the application form; the CRM does not create or edit applications.</p>
-      <div class="sec"><h3>1. Interest</h3><dl class="kv"><dt>I01 Programme</dt><dd>${esc(brandOf(a).full)}</dd><dt>I02 Intake</dt><dd>${esc(CONFIG.intakes[a.intake])}</dd>${a.ans.I03 ? `<dt>I03 Preferred intake</dt><dd>${esc(a.ans.I03)}</dd>` : ''}</dl></div>
-      <div class="sec"><h3>2. Identity</h3><dl class="kv">
-        <dt>P02 Full name</dt><dd>${esc(a.name)}</dd><dt>P01 Gender</dt><dd>${esc(a.ans.P01)}</dd><dt>P03 Email</dt><dd>${esc(a.email)}</dd>
-        <dt>P04 Date of birth</dt><dd>${esc(a.ans.P04)}</dd><dt>P07 Nationality</dt><dd>${esc(a.ans.P07)}</dd><dt>P08 National ID / Passport</dt><dd>${p08}</dd>
-        <dt>A01–A05 Address</dt><dd>${esc(a.ans.A01 + ', ' + a.ans.A02)}</dd><dt>A03 Mobile</dt><dd>${esc(a.ans.A03)}</dd></dl></div>
-      <div class="sec"><h3>3. Studies</h3><dl class="kv">${a.ans.S01.map(s => `<dt>S01 Degree</dt><dd>${esc(s.level)} · ${esc(s.major)} · ${esc(s.school)} · ${s.year}</dd>`).join('')}
-        <dt>S03 Certificate</dt><dd>${esc(a.ans.S03)}</dd>${a.ans.S05 ? `<dt>S05 Overall</dt><dd>${esc(a.ans.S05)}</dd><dt>S07 Test date</dt><dd>${esc(a.ans.S07)}</dd>` : `<dt>S08 Planned test date</dt><dd>${esc(a.ans.S08)}</dd>`}</dl></div>
-      <div class="sec"><h3>4. Work experience</h3>
-        <table class="t"><thead><tr><th>Period</th><th>Company</th><th>Size</th><th>Job title</th><th>Level</th></tr></thead><tbody>${w.map(x => `<tr style="cursor:default"><td class="mono">${esc(x.from)} – ${esc(x.to)}</td><td>${esc(x.company)}<div class="small muted">${esc(x.industry)}</div></td><td>${esc(x.size)}</td><td>${esc(x.title)}</td><td>${esc(x.level)}</td></tr>`).join('')}</tbody></table>
-        <p class="small" style="margin-top:8px">W02 self-reported <b>${esc(a.ans.W02)}</b> yrs · W03 self-reported <b>${esc(a.ans.W03)}</b> yrs · System-calculated from W01: <b>${a.ans.expCalc.toFixed(1)}</b> / <b>${a.ans.mgmtCalc.toFixed(1)}</b> yrs</p></div>
-      <div class="sec"><h3>5. International</h3><dl class="kv"><dt>L01 Native language</dt><dd>${esc(a.ans.L01)}</dd></dl></div>
-      <div class="sec"><h3>6. Additional questions</h3>${['Q01 Leading a team through a challenge', 'Q02 Outstanding professional achievement', 'Q03 Why an MBA now', 'Q04 Contribution to the cohort', 'Q05 Balancing work, family and study'].map((l, i) => `<p class="small muted" style="margin:${i ? 12 : 0}px 0 4px"><b>${l}</b> · ${a.ans.Q[i].split(/\s+/).length} words</p><div class="essay">${esc(a.ans.Q[i])}</div>`).join('')}
-        <dl class="kv" style="margin-top:12px"><dt>Q08 Channel</dt><dd>${esc(a.ans.Q08)}</dd><dt>Q09 Referrer</dt><dd>${esc(a.ans.Q09 || '—')}</dd><dt>Q10 Availability</dt><dd>${availGrid(a)}</dd></dl></div>
-      <div class="sec"><h3>7. Commitments</h3><p>✓ C1 Information is truthful · ✓ C2 Agrees to PSO verifying with employers and schools · ✓ C3 Agrees to the Privacy Policy</p></div>`;
+      const cl = can(a), s = a.ans, last4 = `•••••••${s.P08.slice(-4)}`;
+      const p08 = !cl.p08 ? `${last4} <span class="small muted">(this role sees only the last 4 characters)</span>` : ui.reveal === a.code ? `${esc(s.P08)} <span class="small muted">(logged)</span>` : `${last4} <button class="btn ghost sm" data-act="reveal">Show</button>`;
+      const row = (f, r) => `<dt>${esc(f.l)} <span class="fc">${f.c}</span></dt><dd>${f.secret ? p08 : esc(f.v(r, s) || '') || '<span class="muted">Not provided</span>'}</dd>`;
+      const shown = (f, r) => !f.show || f.show(r, s);
+      const block = fs => {
+        let out = '', open = false;
+        const dl = on => { if (on !== open) { out += on ? '<dl class="kv">' : '</dl>'; open = on; } };
+        fs.filter(f => shown(f, s)).forEach(f => {
+          if (f.h) { dl(false); out += `<h4>${esc(f.h)}</h4>`; }
+          else if (f.rep) {
+            dl(false);
+            if (f.head) out += `<h4>${esc(f.head)}</h4>`;
+            out += (s[f.rep] || []).map((r, i) => `<div class="rep"><p class="rep-h"><span class="muted">${f.name} ${i + 1}</span> <b>${esc(f.title(r))}</b>${f.tag && f.tag(r) ? ` <span class="chip outline">${f.tag(r)}</span>` : ''}</p><dl class="kv">${f.f.filter(x => shown(x, r)).map(x => row(x, r)).join('')}</dl></div>`).join('') || '<p class="muted">None provided.</p>';
+          } else if (f.essays) { dl(false); out += f.essays.map(([c, q]) => `<div class="q"><p><b>${esc(q)}</b> <span class="fc">${c} · ${s[c].split(/\s+/).length} words</span></p><div class="essay">${esc(s[c])}</div></div>`).join(''); }
+          else { dl(true); out += row(f, s); }
+        });
+        dl(false);
+        return out;
+      };
+      const steps = FORM.STEPS[a.brand], got = FORM.docsOf(a).filter(d => (a.docs[d.code] || []).length).length;
+      return `<p class="small muted" style="margin-bottom:12px">Same steps and questions as the ${esc(brandOf(a).name)} form. View only: answers are synced from the form and cannot be edited here.</p>
+        <div class="fnav" role="group" aria-label="Jump to a form step">${steps.map((x, i) => `<button data-act="toStep" data-k="${i + 1}"><i>${i + 1}</i>${esc(x.t)}</button>`).join('')}</div>
+        ${steps.map((x, i) => `<section class="sec fstep" id="fs-${i + 1}" tabindex="-1" aria-labelledby="fsh-${i + 1}"><h3 id="fsh-${i + 1}">${i + 1}. ${esc(x.t)}</h3>${x.info ? `<p class="muted">${esc(x.info)}</p>` : ''}${x.f ? block(x.f) : ''}${x.docs ? `<p>${got} documents uploaded. See the Documents tab.</p>` : ''}${x.consents ? `<ul class="cons">${x.consents.map(([c, l]) => `<li><span aria-hidden="true">✓</span> ${esc(l)} <span class="fc">${c}</span></li>`).join('')}</ul>` : ''}</section>`).join('')}`;
     },
     docs(a) {
-      const cl = can(a);
-      return `<p class="muted small" style="margin-bottom:8px">${cl.download ? 'Files are renamed as &lt;Application code&gt;_&lt;Document code&gt;_&lt;sequence&gt;.' : `Download is available only after Academic starts the review${role() === 'sale' ? ', and only for leads assigned to you' : ''}.`}</p>
-        ${DOCS.map(d => {
-          const files = a.docs[d.code] || [], chk = a.checks[d.code], o = a.originals[d.code];
+      const cl = can(a), req = FORM.docsOf(a).filter(d => d.required), miss = missingDocs(a);
+      return `<p style="margin-bottom:4px"><b>${req.length - miss.length} of ${req.length}</b> required documents received.</p>
+        <p class="muted small" style="margin-bottom:8px">${cl.download ? 'Files are renamed as &lt;Application code&gt;_&lt;Document code&gt;_&lt;sequence&gt;.' : `Download is available only after Academic starts the review${role() === 'sale' ? ', and only for leads assigned to you' : ''}.`}</p>
+        ${FORM.docGroups(a).map(([g, ds]) => `<h3 class="dg-h">${esc(g)}</h3>${ds.map(d => {
+          const files = a.docs[d.code] || [];
           return `<div class="doc-row"><span class="doc-code">${d.code}</span>
-            <div><b>${esc(d.label)}</b> ${d.required ? '' : '<span class="small muted">(optional)</span>'}
-              <div class="stack-sm" style="margin-top:4px">${files.length ? files.map(f => `<div class="file"><a href="#" data-act="preview" data-f="${esc(f.name)}" ${cl.download ? '' : 'aria-disabled="true" class="dis"'}>${esc(f.name)}</a> <span class="muted small">${kb(f.size)} · ${esc(f.src)}</span>${f.src !== 'Initial submission' && a.newDocs.includes(d.code) ? '<span class="new">NEW</span>' : ''}</div>`).join('') : `<span class="small ${d.required ? 'miss' : 'muted'}">Missing</span>`}</div>
-              ${a.checkNotes[d.code] && chk === 'bad' ? `<p class="small err" style="margin-top:4px">${esc(a.checkNotes[d.code])}</p>` : ''}
-            </div>
-            <div></div></div>`;
-        }).join('')}
-        ${a.offers.length ? `<div class="sec"><h3>Offer letter</h3>${a.offers.map(o => fileRow(Object.assign({ at: o.at }, o.file), cl, `Offer v${o.v}`)).join('')}</div>` : ''}`;
+            <div><b>${esc(d.label)}</b> ${d.required ? '' : '<span class="small muted">(optional)</span>'}${d.note ? `<div class="small muted">${esc(d.note)}</div>` : ''}
+              <div class="stack-sm" style="margin-top:4px">${files.length ? files.map(f => `<div class="file"><a href="#" data-act="preview" data-f="${esc(f.name)}" ${cl.download ? '' : 'aria-disabled="true" class="dis"'}>${esc(f.name)}</a> <span class="muted small">${kb(f.size)} · ${esc(f.src)}</span>${f.src !== 'Initial submission' && a.newDocs.includes(d.code) ? '<span class="new">NEW</span>' : ''}</div>`).join('') : `<span class="small ${d.required ? 'miss' : 'muted'}">${d.required ? 'Missing' : 'Not provided'}</span>`}</div>
+              ${a.checkNotes[d.code] && a.checks[d.code] === 'bad' ? `<p class="small err" style="margin-top:4px">${esc(a.checkNotes[d.code])}</p>` : ''}
+            </div></div>`;
+        }).join('')}`).join('')}
+        ${a.offers.length ? `<h3 class="dg-h">Offer letter</h3><div style="padding-top:8px">${a.offers.map(o => fileRow(Object.assign({ at: o.at }, o.file), cl, `Offer v${o.v}`)).join('')}</div>` : ''}`;
     },
     log(a) {
       const cl = can(a), f = ui.logF || 'all';
@@ -770,9 +836,9 @@
   const btn = (act, label, cls = '', extra = '') => `<button class="btn block ${cls}" data-act="${act}" ${extra}>${label}</button>`;
   const waitFor = (who, what) => `<div class="wait"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.2l2 1.3"/></svg><div><b>Waiting for ${esc(who)}</b><p>${what}</p></div></div>`;
   const fileInput = (key, label, a) => { const f = ui.draft[a.code + key]; return `<div class="filepick"><span class="eyebrow">${label}</span>${f ? `<div class="row"><span class="chip ok">${esc(f.name)}</span><span class="small muted">${kb(f.size)}</span><button class="btn ghost sm" data-act="clearFile" data-k="${key}">Remove</button></div>` : `<div class="row"><label class="btn sm">Choose file<input type="file" class="sr" data-file="${key}" accept=".pdf"></label><button class="btn ghost sm" data-act="sampleFile" data-k="${key}">Use sample file</button></div>`}</div>`; };
-  const resultForm = (round, opts = {}) => `
+  const resultForm = (x, opts = {}) => `
     <div class="stack">
-      <h3 class="eyebrow" id="res-h">${round === 'R1' ? 'Round 1' : round === 'R2' ? 'Round 2' : 'Round 3'} result</h3>
+      <h3 class="eyebrow" id="res-h">${esc(x.t)} result</h3>
       <div class="seg" role="radiogroup" aria-labelledby="res-h">
         <label><input type="radio" name="res" value="pass" ${opts.passDisabled ? 'disabled aria-describedby="pass-why"' : ''}><span class="pass">Pass</span></label>
         <label><input type="radio" name="res" value="fail" ${opts.locked ? 'disabled' : ''}><span class="fail">Fail</span></label>
@@ -781,23 +847,12 @@
       <label class="field"><span>Note <span class="muted">(required for Fail)</span></span><textarea id="res-note" placeholder="Reason or comments for this result"></textarea></label>
       <p class="small muted fail-only" hidden>Fail moves the application to Application Rejected immediately. Only Admin can change it back.</p>
       <p class="err" role="alert" id="res-err"></p>
-      <button class="btn primary block" data-act="saveResult" data-round="${round}" ${opts.locked ? 'disabled' : ''}>Submit result</button>
+      <button class="btn primary block" data-act="saveResult" data-round="${x.k}" ${opts.locked ? 'disabled' : ''}>Submit result</button>
     </div>`;
 
   function panel(a) {
     const cl = can(a);
     switch (a.task) {
-      case 'NEW':
-        return cl.start ? `<div class="p-sec stack-sm"><p><b>New application.</b> Quick check, then start Round 1.</p>${missingNote(a)}${a.intake === 'other' ? `<div class="note info small">Intake <b>Other</b> – preferred ${esc(a.ans.I03)}. Operation sets the official intake when granting the offer.</div>` : ''}</div>${btn('start', 'Start review · Round 1', 'primary')}` : waitFor('Academic', 'New application, waiting for Academic to start the review.');
-      case 'REVIEW': return a.sub === 'R1' ? panelR1(a, cl) : a.sub === 'R2' ? panelR2(a, cl) : panelR3(a, cl);
-      case 'REVISE':
-        if (a.sub === 'OFFER') return panelReviseOffer(a, cl);
-        return panelDocs(a, cl);
-      case 'RESUB': {
-        const last = a.revisions.filter(x => x.status === 'done').slice(-1)[0];
-        const body = `<div class="p-sec stack-sm"><p><b>Applicant submitted documents${last ? ` ${fDT(last.doneAt)}` : ''}.</b></p>${last ? `<ul style="margin:0;padding-left:18px">${last.items.map(it => `<li>${it.code} ${esc(docOf(it.code).label)}</li>`).join('')}</ul>` : ''}<p class="small muted">New files are tagged NEW in the Documents tab. Old files are kept.</p></div>`;
-        return cl.docsManage ? body + btn('resume', `Resume review · ${TASKS.REVIEW.subs[reviseOrigin(a)]}`, 'primary') : body + waitFor('Academic', 'Academic resumes the review of the current round.');
-      }
       case 'APPROVAL': return panelApproval(a, cl);
       case 'OFFER_GRANTED': {
         const o = latestOffer(a);
@@ -820,92 +875,90 @@
     }
     return '';
   }
-  // Khối "Việc cần làm": 3 vòng + Offer. Thẻ đang làm chứa luôn hành động của vai trò hiện tại.
+  // Khối "Việc cần làm": các vòng xét của brand + Offer. Thẻ đang làm chứa luôn hành động của vai trò hiện tại.
   function processBlock(a) {
     const cl = can(a);
-    const curRound = a.task === 'NEW' ? 'R1' : a.task === 'REVIEW' ? a.sub : (a.task === 'REVISE' && a.sub !== 'OFFER') || a.task === 'RESUB' ? reviseOrigin(a) : null;
+    const curRound = a.task === 'NEW' ? roundsOf(a)[0].k : a.task === 'REVIEW' ? a.sub : (a.task === 'REVISE' && a.sub !== 'OFFER') || a.task === 'RESUB' ? reviseOrigin(a) : null;
     const meta = (by, at) => `<p class="stg-meta">${esc(uname(by))} · ${fDT(at)}</p>`;
-    const card = (n, cls, title, badge, inner) => `<section class="stg ${cls}" aria-label="Step ${n}: ${esc(title)}"><span class="stg-n" aria-hidden="true">${cls === 'pass' ? '✓' : cls === 'fail' ? '✕' : n}</span><div class="stg-b"><h3>${title} ${badge}</h3>${inner}</div></section>`;
-    const NAMES = { R1: 'Application review', R2: 'Interview', R3: 'Document validation' };
-    const rounds = ['R1', 'R2', 'R3'].map((r, i) => {
-      const last = a.rounds.filter(x => x.round === r).slice(-1)[0];
+    const card = (n, cls, title, badge, inner) => `<section class="stg ${cls}" aria-label="${title}"><span class="stg-n" aria-hidden="true">${cls === 'pass' ? '✓' : cls === 'fail' ? '✕' : n}</span><div class="stg-b"><h3>${title} ${badge}</h3>${inner}</div></section>`;
+    const offerNo = (roundsOf(a).filter(x => x.t.startsWith('Round')).length || 1) + 1, lastRd = roundsOf(a).slice(-1)[0];
+    const rounds = roundsOf(a).map((x, i) => {
+      const r = x.k, ss = a.sessions[r];
+      const last = a.rounds.filter(y => y.round === r).slice(-1)[0];
       const isCur = curRound === r && !last;
       const cls = last ? (last.result === 'pass' ? 'pass' : 'fail') : isCur ? 'act' : 'lock';
       const badge = last ? `<span class="chip ${last.result === 'pass' ? 'ok' : 'no'}">${last.result === 'pass' ? 'Pass' : 'Fail'}</span>`
         : !isCur ? '<span class="stg-muted">Locked</span>'
         : a.task === 'NEW' ? tchip('c-new', 'Not started') : a.task === 'REVISE' ? tchip('c-applicant', 'Waiting for documents') : a.task === 'RESUB' ? tchip('c-resub', 'Resubmitted') : tchip('c-review', 'In progress');
       let inner = '';
-      if (r === 'R2' && a.interview && !isCur) inner += `<p class="stg-line">Scheduled: ${fDT(a.interview.at)} · ${esc(a.interview.who)} · ${a.interview.mode === 'online' ? 'Online' : 'In person'}</p>`;
+      if (ss && !isCur) inner += `<p class="stg-line">Scheduled: ${fDT(ss.at)} · ${esc(ss.who)} · ${ss.mode === 'online' ? 'Online' : 'In person'}</p>`;
+      if (isCur && x.hint) inner += `<p class="stg-line">${esc(x.hint)}</p>`;
       if (last) inner += `${last.note ? `<blockquote class="ev-note">${esc(last.note)}</blockquote>` : ''}${meta(last.by, last.at)}`;
-      a.revisions.filter(x => x.origin === r && x.status !== 'open').forEach(x => { inner += `<p class="stg-line">Document request ${x.items.map(it => it.code).join(', ')} · ${revStatusChip(x)}</p>`; });
+      a.revisions.filter(y => y.origin === r && y.status !== 'open').forEach(y => { inner += `<p class="stg-line">Document request ${y.items.map(it => it.code).join(', ')} · ${revStatusChip(y)}</p>`; });
       if (isCur) {
-        if (a.task === 'NEW') inner += cl.start ? `<div class="stg-act stack-sm">${missingNote(a)}${a.intake === 'other' ? `<div class="note small">Intake <b>Other</b> · preferred ${esc(a.ans.I03)}. Operation sets the official intake when granting the offer.</div>` : ''}${btn('start', 'Start review', 'primary')}</div>` : waitFor('Academic', 'Academic starts the review.');
-        else if (a.task === 'REVIEW') inner += `<div class="stg-act">${r === 'R1' ? panelR1(a, cl) : r === 'R2' ? panelR2(a, cl) : panelR3(a, cl)}</div>`;
+        if (a.task === 'NEW') inner += cl.start ? `<div class="stg-act stack-sm">${missingNote(a)}${btn('start', 'Start review', 'primary')}</div>` : waitFor('Academic', 'Academic starts the review.');
+        else if (a.task === 'REVIEW') inner += `<div class="stg-act">${panelRound(a, cl, x)}</div>`;
         else if (a.task === 'REVISE') inner += `<div class="stg-act">${panelDocs(a, cl)}</div>`;
         else {
           const lr = a.revisions.filter(x => x.status === 'done').slice(-1)[0];
-          inner += `<div class="stg-act stack-sm"><p>Applicant submitted${lr ? ` ${lr.items.map(it => it.code).join(', ')} at ${fDT(lr.doneAt)}` : ''}. New files are tagged NEW in the Documents tab.</p>${cl.docsManage ? btn('resume', 'Resume this round', 'primary') : waitFor('Academic', 'Academic resumes this round.')}</div>`;
+          inner += `<div class="stg-act stack-sm"><p>Applicant submitted${lr ? ` ${lr.items.map(it => it.code).join(', ')} at ${fDT(lr.doneAt)}` : ''}. New files are tagged NEW in the Documents tab.</p>${cl.docsManage ? btn('resume', 'Resume this stage', 'primary') : waitFor('Academic', 'Academic resumes this stage.')}</div>`;
         }
       }
-      return card(i + 1, cls, `Round ${i + 1} · ${NAMES[r]}`, badge, inner);
+      return card((x.t.match(/^Round (\d)$/) || [0, roundsOf(a).length > 1 ? x.s : 1])[1], cls, esc(`${x.t} · ${x.name}`), badge, inner);
     }).join('');
 
-    // Thẻ 4: Offer
+    // Thẻ cuối: Offer
     const offers = a.offers.length ? `<div class="stg-files">${a.offers.slice().reverse().map(o => fileRow(Object.assign({ at: o.at }, o.file), cl, `Offer v${o.v}`)).join('')}</div>` : '';
-    const opRejected = a.task === 'REJECTED' && a.rejection && !/^Failed Round/.test(a.rejection.stage);
+    const opRejected = a.task === 'REJECTED' && a.rejection && !/^Failed /.test(a.rejection.stage);
     let c4;
     switch (a.task) {
-      case 'APPROVAL': c4 = card(4, 'act', 'Offer', tchip('c-approval', 'Waiting for approval'), `<div class="stg-act">${panelApproval(a, cl)}</div>`); break;
-      case 'OFFER_GRANTED': c4 = card(4, 'act', 'Offer', tchip('c-offer', 'Granted · to send'), offers + `<div class="stg-act">${panel(a)}</div>`); break;
-      case 'OFFER_SENT': case 'REVISION_REJECTED': c4 = card(4, 'act', 'Offer', a.task === 'OFFER_SENT' ? tchip('c-offer', 'Sent · awaiting answer') : tchip('c-applicant', 'Revision declined · awaiting answer'), offers + reviseNote(a, cl) + `<div class="stg-act">${panel(a)}</div>`); break;
-      case 'REVISE': if (a.sub === 'OFFER') { c4 = card(4, 'act', 'Offer', tchip('c-applicant', 'Waiting for revision decision'), offers + `<div class="stg-act">${panelReviseOffer(a, cl)}</div>`); break; }
+      case 'APPROVAL': c4 = card(offerNo, 'act', 'Offer', tchip('c-approval', 'Waiting for approval'), `<div class="stg-act">${panelApproval(a, cl)}</div>`); break;
+      case 'OFFER_GRANTED': c4 = card(offerNo, 'act', 'Offer', tchip('c-offer', 'Granted · to send'), offers + `<div class="stg-act">${panel(a)}</div>`); break;
+      case 'OFFER_SENT': case 'REVISION_REJECTED': c4 = card(offerNo, 'act', 'Offer', a.task === 'OFFER_SENT' ? tchip('c-offer', 'Sent · awaiting answer') : tchip('c-applicant', 'Revision declined · awaiting answer'), offers + reviseNote(a, cl) + `<div class="stg-act">${panel(a)}</div>`); break;
+      case 'REVISE': if (a.sub === 'OFFER') { c4 = card(offerNo, 'act', 'Offer', tchip('c-applicant', 'Waiting for revision decision'), offers + `<div class="stg-act">${panelReviseOffer(a, cl)}</div>`); break; }
       // fallthrough
       default:
-        if (a.task === 'OFFER_ACCEPTED') c4 = card(4, 'pass', 'Offer', '<span class="chip ok">Accepted</span>', offers + reviseNote(a, cl) + (a.outcome ? `${a.outcome.note ? `<blockquote class="ev-note">${esc(a.outcome.note)}</blockquote>` : ''}${meta(a.outcome.by, a.outcome.at)}` : '') + '<p class="stg-line">Application closed. Only Admin can change it.</p>');
-        else if (a.task === 'OFFER_REJECTED') c4 = card(4, 'fail', 'Offer', `<span class="chip no">Rejected</span>`, offers + reviseNote(a, cl) + `<p class="stg-line">Reason: <b>${esc(REASON_EN[a.sub] || OFFER_REASONS[a.sub] || '')}</b></p>${a.outcome ? `${a.outcome.note ? `<blockquote class="ev-note">${esc(a.outcome.note)}</blockquote>` : ''}${meta(a.outcome.by, a.outcome.at)}` : ''}<p class="stg-line">Application closed. Only Admin can change it.</p>`);
-        else if (opRejected) c4 = card(4, 'fail', 'Offer', '<span class="chip no">Declined by school</span>', `<p class="stg-line">${esc(stageEn(a.rejection.stage))}</p>${a.rejection.reason ? `<blockquote class="ev-note">${esc(a.rejection.reason)}</blockquote>` : ''}${meta(a.rejection.by, a.rejection.at)}`);
-        else c4 = card(4, 'lock', 'Offer', '<span class="stg-muted">Unlocks after Round 3 Pass</span>', '');
+        if (a.task === 'OFFER_ACCEPTED') c4 = card(offerNo, 'pass', 'Offer', '<span class="chip ok">Accepted</span>', offers + reviseNote(a, cl) + (a.outcome ? `${a.outcome.note ? `<blockquote class="ev-note">${esc(a.outcome.note)}</blockquote>` : ''}${meta(a.outcome.by, a.outcome.at)}` : '') + '<p class="stg-line">Application closed. Only Admin can change it.</p>');
+        else if (a.task === 'OFFER_REJECTED') c4 = card(offerNo, 'fail', 'Offer', `<span class="chip no">Rejected</span>`, offers + reviseNote(a, cl) + `<p class="stg-line">Reason: <b>${esc(REASON_EN[a.sub] || OFFER_REASONS[a.sub] || '')}</b></p>${a.outcome ? `${a.outcome.note ? `<blockquote class="ev-note">${esc(a.outcome.note)}</blockquote>` : ''}${meta(a.outcome.by, a.outcome.at)}` : ''}<p class="stg-line">Application closed. Only Admin can change it.</p>`);
+        else if (opRejected) c4 = card(offerNo, 'fail', 'Offer', '<span class="chip no">Declined by school</span>', `<p class="stg-line">${esc(stageEn(a.rejection.stage))}</p>${a.rejection.reason ? `<blockquote class="ev-note">${esc(a.rejection.reason)}</blockquote>` : ''}${meta(a.rejection.by, a.rejection.at)}`);
+        else c4 = card(offerNo, 'lock', 'Offer', `<span class="stg-muted">Unlocks after ${esc(lcFirst(lastRd.t))} Pass</span>`, '');
     }
-    const closed = a.task === 'REJECTED' ? `<div class="note err" style="margin-bottom:12px"><b>Application Rejected</b> · ${esc(a.rejection ? stageEn(a.rejection.stage) : '')}. Closed, only Admin can change the status.</div>` : '';
+    const closed = a.task === 'REJECTED' ? `<div class="note err" style="margin-bottom:12px"><b>Application Rejected</b> ${esc(a.rejection ? stageEn(a.rejection.stage) : '')}. Closed, only Admin can change the status.</div>` : '';
     return `${closed}<div class="stgs">${rounds}${c4}</div>`;
   }
   function missingNote(a) {
-    const missing = DOCS.filter(d => d.required && !(a.docs[d.code] || []).length);
-    return missing.length ? `<div class="note warn small">Missing required documents: <b>${missing.map(d => d.code).join(', ')}</b>. You can request them in Round 1.</div>` : '<div class="note ok small">All 7 required documents received.</div>';
+    const missing = missingDocs(a), n = FORM.docsOf(a).filter(d => d.required).length;
+    return missing.length ? `<div class="note warn small">Missing required documents: <b>${missing.map(d => `${d.code} ${esc(d.label)}`).join(', ')}</b>. You can request them during ${lcFirst(roundsOf(a)[0].t)}.</div>` : `<div class="note ok small">All ${n} required documents received.</div>`;
   }
-  function panelR1(a, cl) {
-    if (!cl.round) return waitFor('Academic', 'Academic is reviewing the application form (Round 1).');
-    return `<div class="p-sec">${resultForm('R1')}</div>
-      ${cl.docs ? btn('reviseDocs', 'Request documents') : ''}`;
-  }
-  function panelR2(a, cl) {
-    const iv = a.interview;
-    if (!cl.round) return iv ? waitFor('Academic', `Interview ${fDT(iv.at)} · ${esc(iv.who)}. Academic records the result after the interview.`) : waitFor('Academic', 'Academic schedules the interview.');
-    return `<div class="p-sec stack-sm">${iv ? `<p><b>Interview:</b> ${fDT(iv.at)} · ${iv.dur} min</p><p class="small">${esc(iv.who)} · ${iv.mode === 'online' ? 'Online' : 'In person'} · ${esc(iv.place)}</p>${btn('schedule', 'Reschedule')}` : `<p><b>No interview scheduled yet.</b></p><span class="eyebrow">Applicant availability (Q10)</span>${availGrid(a)}${btn('schedule', 'Schedule interview', 'primary')}<p class="small muted">Save the schedule before recording the Round 2 result.</p>`}</div>
-      <div class="p-sec">${resultForm('R2', { locked: !iv, passDisabled: iv ? '' : 'Schedule the interview first.' })}</div>`;
-  }
-  function panelR3(a, cl) {
-    if (!cl.round) return waitFor('Academic', 'Academic is validating the documents (Round 3).');
-    return `<div class="p-sec">${resultForm('R3')}</div>
-      ${cl.docs ? btn('reviseDocs', 'Request documents') : ''}`;
+  function panelRound(a, cl, x) {
+    const where = lcFirst(x.t);
+    const ask = cl.docs ? btn('reviseDocs', 'Request documents') : '';
+    if (x.kind !== 'session') {
+      if (!cl.round) return waitFor('Academic', x.kind === 'docs' ? `Academic is validating the documents (${where}).` : 'Academic is reviewing the application.');
+      return `<div class="p-sec">${resultForm(x)}</div>${ask}`;
+    }
+    const iv = a.sessions[x.k], N = x.noun;
+    if (!cl.round) return iv ? waitFor('Academic', `${cap(N)} ${fDT(iv.at)} · ${esc(iv.who)}. Academic records the result afterwards.`) : waitFor('Academic', `Academic schedules the ${N}.`);
+    return `<div class="p-sec stack-sm">${iv ? `<p><b>${cap(N)}:</b> ${fDT(iv.at)} · ${iv.dur} min</p><p class="small">${esc(iv.who)} · ${iv.mode === 'online' ? 'Online' : 'In person'} · ${esc(iv.place)}</p>${btn('schedule', 'Reschedule')}` : `<p><b>No ${N} scheduled yet.</b></p><p class="small muted">Agree on a time with the applicant first.</p>${contactBox(a)}${btn('schedule', `Schedule ${N}`, 'primary')}<p class="small muted">Save the schedule before recording the ${where} result.</p>`}</div>
+      <div class="p-sec">${resultForm(x, { locked: !iv, passDisabled: iv ? '' : `Schedule the ${N} first.` })}</div>${ask}`;
   }
   function panelDocs(a, cl) {
     const r = openRev(a); if (!r) return '';
     const exp = revExpired(r);
     const body = `<div class="p-sec stack-sm"><div class="row"><b>Waiting for applicant documents</b><span class="spacer"></span>${revStatusChip(r)}</div>
-      <ul style="margin:0;padding-left:18px">${r.items.map(it => `<li><b>${it.code}</b> ${esc(DOC_EN[it.code] || docOf(it.code).label)}${it.reason ? `<div class="small muted">${esc(it.reason)}</div>` : ''}</li>`).join('')}</ul>
+      <ul style="margin:0;padding-left:18px">${r.items.map(it => `<li><b>${it.code}</b> ${esc(docOf(a, it.code).label)}${it.reason ? `<div class="small muted">${esc(it.reason)}</div>` : ''}</li>`).join('')}</ul>
       <p class="small muted">Sent ${fDT(r.sentAt)} · expires ${fDT(r.expires)} · reminder ${CONFIG.remindBeforeDays} days before</p>
       ${!exp ? `<p class="small"><a href="#/revise/${r.token}" target="_blank" rel="noopener">Open applicant upload page (demo) ↗</a></p>` : '<div class="note err small">Link expired. Sale contacts the applicant; Academic resends the link or marks Fail.</div>'}</div>`;
     if (!cl.docsManage) return body + waitFor('applicant', 'The applicant uploads via the link, no login needed.');
     return body + `<div class="stack-sm">${btn('resend', 'Resend link (old link stops working)', exp ? 'primary' : '')}${exp ? btn('failExpired', 'Fail: documents not submitted', 'danger') : ''}</div>`;
   }
   function panelApproval(a, cl) {
-    const summary = `<p class="stg-line" style="margin-bottom:12px">All 3 rounds passed. The school decides: grant an offer (upload the letter) or reject.</p>`;
+    const summary = `<p class="stg-line" style="margin-bottom:12px">${FORM.PASSED[a.brand]}. The school decides: grant an offer (upload the letter) or reject.</p>${FORM.offerNotes(a).map(n => `<div class="note warn small" style="margin-bottom:12px">${esc(n)}</div>`).join('')}`;
     if (!cl.approve) return summary + waitFor('Operation', 'Operation records the school decision: grant offer or reject.');
     const hasFile = !!ui.draft[a.code + 'offer'];
     return summary + `<div class="p-sec stack">
       ${fileInput('offer', 'Offer letter (required to grant)', a)}
-      <label class="field"><span>Official intake</span><select id="of-intake">${Object.entries(CONFIG.intakes).filter(([k]) => k !== 'other').map(([k, l]) => `<option value="${k}" ${a.intake === k ? 'selected' : ''}>${l}</option>`).join('')}${a.intake === 'other' ? '<option value="" selected>Choose intake…</option>' : ''}</select></label>
+      <label class="field"><span>Official intake <span class="muted">(not asked on the form)</span></span><select id="of-intake"><option value="">Choose intake…</option>${Object.entries(CONFIG.intakes).map(([k, l]) => `<option value="${k}" ${a.intake === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field"><span>Note <span class="muted">(required to reject)</span></span><textarea id="of-note" placeholder="Note, or the school's reason if rejecting"></textarea></label>
       <p class="err" role="alert" id="of-err"></p>
       <div class="row"><button class="btn danger" data-act="rejectFinal">Reject application</button><span class="spacer"></span><button class="btn primary" data-act="grant" ${hasFile ? '' : 'disabled aria-describedby="of-need"'}>Grant offer</button></div>
@@ -926,7 +979,7 @@
     if (!can(a).override) return '';
     const opts = [];
     Object.entries(TASKS).forEach(([k, t]) => {
-      if (k === 'REVIEW') Object.entries(t.subs).forEach(([s, l]) => opts.push([`${k}:${s}`, `${t.label} · ${l.split(' – ')[0]}`]));
+      if (k === 'REVIEW') roundsOf(a).forEach(x => opts.push([`${k}:${x.k}`, `${t.label} · ${x.t}`]));
       else if (k === 'REVISE') opts.push(['REVISE:OFFER', `${t.label} · Revise – Offer`]);
       else if (k === 'OFFER_REJECTED') opts.push(['OFFER_REJECTED:FIN', `${t.label}`]);
       else if (k === 'REJECTED') opts.push(['REJECTED:ADMIN', t.label]);
@@ -940,8 +993,20 @@
   }
 
   // ---------------------------------------------------------------- các trang khác
+  function formCompare() {
+    const bs = Object.keys(BRANDS), ul = l => `<ul>${l.map(x => `<li>${x}</li>`).join('')}</ul>`;
+    return `<table class="fcmp"><thead><tr><td></td>${bs.map(b => `<th scope="col"><span class="chip ${BRANDS[b].tone}">${esc(BRANDS[b].name)}</span></th>`).join('')}</tr></thead><tbody>
+      <tr><th scope="row">Application code</th>${bs.map(b => `<td class="mono">${BRANDS[b].prefix}${BRANDS[b].noYear ? '' : '26'}-0001</td>`).join('')}</tr>
+      ${FORM.COMPARE.map(row => `<tr><th scope="row">${row[0]}</th>${bs.map(b => `<td>${ul(FORM.compareCell(row, b).map(esc))}</td>`).join('')}</tr>`).join('')}
+      <tr><th scope="row">Documents</th>${bs.map(b => `<td>${ul(FORM.allDocs(b).map(d => `<b>${d.code}</b> ${esc(d.label)}${d.cond ? `<span class="small muted"> · ${esc(d.cond)}</span>` : ''}`))}</td>`).join('')}</tr>
+    </tbody></table>`;
+  }
   function workflowPage() {
     const B = (t, s) => tchip(TASKS[t].tone, esc(s || TASKS[t].label));
+    const wb = myBrands().includes(ui.wfBrand) ? ui.wfBrand : ui.brand || myBrands()[0];
+    const RD = FORM.ROUNDS[wb], lastR = RD[RD.length - 1], U = x => B('REVIEW', `Under Review · ${x.t}`);
+    const anyR = RD.length > 1 ? 'Under Review · any stage' : `Under Review · ${RD[0].t}`;
+    const docR = RD.filter(x => x.docs), sesR = RD.filter(x => x.kind === 'session'), names = l => l.map(x => x.t).join(', ');
     // Sơ đồ: cột trái là đường chính, cột phải là các lựa chọn tại mỗi điểm quyết định (chỉ chọn 1)
     const END = '<span class="wf-end">End · application locked</span>';
     const GO = '<span class="wf-go">Continue to the next step <span aria-hidden="true">↓</span></span>';
@@ -954,12 +1019,12 @@
     const flow = `<div class="wf" role="group" aria-label="Workflow diagram">
         ${node('NEW', '', 'System', 'Created automatically when the applicant submits the form.', none('No choices: waiting for Academic to start the review.'))}
         ${step('Academic clicks <b>Start review</b>')}
-        ${node('REVIEW', 'Under Review · Round 1 → 2 → 3', 'Academic', 'Round 2 requires a saved interview schedule before a result can be recorded.', dec('Academic records each round’s result', [
-          ['Pass', `<span>Moves to the next round. Pass at Round 3 then</span> ${GO}`, 'k-go'],
+        ${node('REVIEW', 'Under Review', 'Academic', `<ol class="wf-rds">${RD.map(x => `<li><b>${esc(x.t)}</b> ${esc(x.name)}</li>`).join('')}</ol>${sesR.length ? `${names(sesR)}: a saved schedule is required before a result can be recorded.` : 'No interview for this brand.'}`, dec(RD.length > 1 ? 'Academic records the result of each stage' : 'Academic records the result', [
+          ['Pass', RD.length > 1 ? `<span>Moves to the next stage. Pass at ${lastR.t} then</span> ${GO}` : GO, 'k-go'],
           ['Fail + reason (required)', `${B('REJECTED')} ${END}`, 'k-end'],
-          ['Missing / wrong documents (Round 1 and Round 3 only)', `<div class="wf-chain">${B('REVISE', 'Waiting for Revise · Documents')}<span class="wf-ar" aria-hidden="true">→</span>${B('RESUB')}</div>${loop('Applicant submits via the upload link, Academic resumes the review at the same round')}`, 'k-loop'],
+          [`Missing / wrong documents (${names(docR)}${docR.length < RD.length ? ' only' : ''})`, `<div class="wf-chain">${B('REVISE', 'Waiting for Revise · Documents')}<span class="wf-ar" aria-hidden="true">→</span>${B('RESUB')}</div>${loop('Applicant submits via the upload link, Academic resumes the review at the same stage')}`, 'k-loop'],
         ]))}
-        ${step('Automatic when Round 3 is <b>Pass</b>')}
+        ${step(`Automatic when ${lcFirst(lastR.t)} is <b>Pass</b>`)}
         ${node('APPROVAL', '', 'Operation', '', dec('Operation decides', [
           ['Grant offer + upload offer letter (required)', GO, 'k-go'],
           ['Reject + reason (required)', `${B('REJECTED')} ${END}`, 'k-end'],
@@ -982,17 +1047,15 @@
       <p class="small muted" style="margin-top:12px">Admin can change to any status, including closed applications. Every irreversible action has a confirmation dialog.</p>`;
     // Bảng chuyển trạng thái: gom theo giai đoạn, lọc theo vai trò
     const TR = [
-      ['Application review · 3 rounds', [
-        [[B('NEW')], [B('REVIEW', 'Under Review · R1')], 'Start review', 'Academic', ['Confirmation dialog'], ['Sale'], 'Documents can be downloaded from here.'],
-        [[B('REVIEW', 'Under Review · R1')], [B('REVIEW', 'Under Review · R2')], 'Pass', 'Academic', [], ['Sale'], 'Note is optional.'],
-        [[B('REVIEW', 'Under Review · R2')], [B('REVIEW', 'Under Review · R3')], 'Pass', 'Academic', ['Interview schedule saved'], ['Sale'], 'Saving the schedule sends an invitation to the applicant.'],
-        [[B('REVIEW', 'Under Review · R3')], [B('APPROVAL')], 'Pass', 'Academic', [], ['Operation', 'Sale'], 'System moves it to approval automatically.'],
-        [[B('REVIEW', 'Under Review · R1/R2/R3')], [B('REJECTED')], 'Fail', 'Academic', ['Reason (≥ 10 characters)', 'Confirmation dialog'], ['Sale', 'Applicant email'], 'Application closed.'],
+      ['Review stages', [
+        [[B('NEW')], [U(RD[0])], 'Start review', 'Academic', ['Confirmation dialog'], ['Sale'], 'Documents can be downloaded from here.'],
+        ...RD.map((x, i) => [[U(x)], [RD[i + 1] ? U(RD[i + 1]) : B('APPROVAL')], 'Pass', 'Academic', x.kind === 'session' ? [`${cap(x.noun)} schedule saved`] : [], RD[i + 1] ? ['Sale'] : ['Operation', 'Sale'], `${esc(x.name)}.${x.kind === 'session' ? ' Saving the schedule sends an invitation to the applicant.' : ''}${RD[i + 1] ? '' : ' The system moves it to approval automatically.'}`]),
+        [[B('REVIEW', anyR)], [B('REJECTED')], 'Fail', 'Academic', ['Reason (≥ 10 characters)', 'Confirmation dialog'], ['Sale', 'Applicant email'], 'Application closed.'],
       ]],
       ['Document request', [
-        [[B('REVIEW', 'Under Review · R1/R3')], [B('REVISE', 'Revise · Documents')], 'Request documents', 'Academic', ['Select ≥ 1 document', `Max ${CONFIG.maxDocRevisions} times per application`], ['Sale', 'Applicant email'], `Single-use link, expires after ${CONFIG.linkDays} days.`],
+        [docR.map(U), [B('REVISE', 'Revise · Documents')], 'Request documents', 'Academic', ['Select ≥ 1 document', `Max ${CONFIG.maxDocRevisions} times per application`], ['Sale', 'Applicant email'], `Single-use link, expires after ${CONFIG.linkDays} days.`],
         [[B('REVISE', 'Revise · Documents')], [B('RESUB')], 'Upload via link', 'Applicant', ['Link valid and unused'], ['Academic', 'Sale'], 'No login required.'],
-        [[B('RESUB')], [B('REVIEW', 'Under Review · original round')], 'Resume review', 'Academic', [], [], 'New documents are tagged NEW.'],
+        [[B('RESUB')], [B('REVIEW', 'Under Review · original stage')], 'Resume review', 'Academic', [], [], 'New documents are tagged NEW.'],
       ]],
       ['Offer approval', [
         [[B('APPROVAL')], [B('OFFER_GRANTED')], 'Grant offer', 'Operation', ['Offer letter (file)', 'Official intake'], ['Sale'], ''],
@@ -1027,14 +1090,16 @@
           <td><div class="trt-tags">${tags(req, 'req')}</div></td>
           <td><div class="trt-tags">${tags(noti, 'noti')}</div></td></tr>`).join('')}</tbody>`).join('')}
       </table>`;
-    return `<h1>Workflow & rules</h1><p class="muted" style="margin:4px 0 20px">The logic the CRM runs on: workflow and permissions follow the MBA Admissions CMS, plus CRM-specific rules. Applies equally to every brand.</p>
-      <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Workflow diagram</h2></div><div class="card-b">${flow}</div></div>
-      <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Status transition table</h2><span class="small muted">Each row: previous status ↓ next status</span></div><div class="card-b">${trTable}</div></div>
+    return `<h1>Workflow & rules</h1><p class="muted" style="margin:4px 0 20px">The logic the CRM runs on: workflow and permissions follow the MBA Admissions CMS, plus CRM-specific rules. Review stages differ by brand; everything from offer approval onwards is the same.</p>
+      ${myBrands().length > 1 ? `<div class="views" role="group" aria-label="Brand shown in the diagram and the table">${myBrands().map(b => `<button data-act="wfBrand" data-k="${b}" class="${wb === b ? 'on' : ''}" aria-pressed="${wb === b}">${esc(BRANDS[b].name)}</button>`).join('')}</div>` : ''}
+      <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Workflow diagram · ${esc(BRANDS[wb].name)}</h2></div><div class="card-b">${flow}</div></div>
+      <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Status transition table · ${esc(BRANDS[wb].name)}</h2><span class="small muted">Each row: previous status ↓ next status</span></div><div class="card-b">${trTable}</div></div>
+      <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>What each application form collects</h2></div><div class="card-b fcmp-w" tabindex="0" role="region" aria-label="Form comparison, scroll sideways">${formCompare()}</div></div>
       <div class="cols2">
         <div class="card"><div class="card-h"><h2>Permissions by role</h2></div><div class="card-b"><ul class="rules">
           <li><b>Everyone</b> can view all applications. <b>Sale</b> can only act on leads assigned to them.</li>
           <li><b>Sale</b>: sends the offer email (Offer Sent), records Accepted / Rejected, requests an offer revision. Can download documents of assigned leads once review has started. Sees only the last 4 digits of the ID number.</li>
-          <li><b>Academic</b>: starts the review, schedules interviews, records Pass / Fail for 3 rounds, validates documents, requests documents. Is notified of offer revisions and offer results.</li>
+          <li><b>Academic</b>: starts the review, schedules interviews and sessions, records Pass / Fail for each review stage, validates documents, requests documents. Is notified of offer revisions and offer results.</li>
           <li><b>Operation</b>: grants or rejects offers (uploads the offer letter), decides on offer revision requests. Sees only the last 4 digits of the ID number.</li>
           <li><b>Admin</b>: changes any status and the Assigned Sale; views settings.</li>
           <li><b>Assign Sale</b>: Admin, Academic, Operation (except closed applications). <b>Internal notes</b>: every role except Sale.</li>
@@ -1042,31 +1107,35 @@
         <div class="card"><div class="card-h"><h2>General rules</h2></div><div class="card-b"><ul class="rules">
           <li><b>One shared portal for all brands</b> (${Object.values(BRANDS).map(b => esc(b.name)).join(', ')}). Each account only sees, is notified of and acts on applications of its assigned brands; Admin sees all brands. Application codes are prefixed by brand (${Object.values(BRANDS).map(b => b.prefix).join(', ')}). Emails, upload links and offer letters carry the brand’s name and logo.</li>
           <li>Applications are created by the application form and synced into the CRM. Nobody creates or edits application data in the CRM.</li>
+          <li>Each brand keeps its own form: fields, documents and entry conditions follow that form. The eligibility check on an application compares the answers with those conditions and never sets Pass or Fail by itself.</li>
+          <li>The forms do not ask for an intake or interview times. Operation sets the intake when granting the offer; Academic agrees on interview and session times with the applicant.</li>
+          <li><b>Review stages by brand</b>: ${Object.keys(BRANDS).map(b => `${esc(BRANDS[b].name)} ${FORM.ROUNDS[b].length}`).join(' · ')}. Stages run in order and none can be skipped.</li>
           <li>Only <b>Fail</b> and <b>rejecting an application</b> require a reason; other notes are optional. Declining an offer requires choosing a standard reason.</li>
           <li>Every action is logged in the application’s History; irreversible actions have a confirmation dialog.</li>
-          <li>SLA (working days): New ${CONFIG.sla.NEW} · R1 ${CONFIG.sla.R1} · schedule R2 ${CONFIG.sla.R2} · R3 ${CONFIG.sla.R3} · approval ${CONFIG.sla.APPROVAL} · Sale sends offer ${CONFIG.sla.OFFER_GRANTED} · offer revision decision ${CONFIG.sla.REVISE_OFFER}.</li>
-          <li>Notifications in the CRM (bell) go by role or assignee; applicant emails at these milestones: application received, document request, interview invitation, result, offer.</li>
+          <li>SLA (working days): New ${CONFIG.sla.NEW} · application review ${CONFIG.sla.R1} · schedule an interview or session ${CONFIG.sla.R2} · document validation ${CONFIG.sla.R3} · approval ${CONFIG.sla.APPROVAL} · Sale sends offer ${CONFIG.sla.OFFER_GRANTED} · offer revision decision ${CONFIG.sla.REVISE_OFFER}.</li>
+          <li>Notifications in the CRM (bell) go by role or assignee; applicant emails at these milestones: application received, document request, interview or session invitation, result, offer.</li>
         </ul></div></div>
       </div>`;
   }
   function calendarPage() {
-    const waiting = pool().filter(a => a.task === 'REVIEW' && a.sub === 'R2' && !a.interview);
-    const upcoming = pool().filter(a => a.interview && a.task === 'REVIEW' && a.sub === 'R2').sort((x, y) => new Date(x.interview.at) - new Date(y.interview.at));
+    const waiting = pool().filter(toSchedule);
+    const upcoming = pool().filter(curSession).sort((x, y) => new Date(curSession(x).at) - new Date(curSession(y).at));
+    const stage = a => `${brandOf(a).name} · ${curRd(a).t} · ${curRd(a).name}`;
     const days = {};
-    upcoming.forEach(a => { const k = fD(a.interview.at); (days[k] = days[k] || []).push(a); });
+    upcoming.forEach(a => { const k = fD(curSession(a).at); (days[k] = days[k] || []).push(a); });
     const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    return `<h1>Interview calendar · Round 2</h1><p class="muted" style="margin:4px 0 20px">Academic schedules the interview before recording the Round 2 result.</p>
+    return `<h1>Interviews & sessions</h1><p class="muted" style="margin:4px 0 20px">Western MBA interviews and MBA Talent selection rounds. Save a schedule before recording the result. PSO MBA has no interview.</p>
       <div class="two">
         <div class="card"><div class="card-h"><h2>Awaiting schedule</h2><span class="chip review">${waiting.length}</span></div>
-          ${waiting.length ? waiting.map(a => `<div class="item"><div class="row"><b>${esc(a.name)}</b><span class="spacer"></span>${slaCell(a)}</div><p class="small muted">${a.code} · ${esc(CONFIG.intakes[a.intake])}</p>
+          ${waiting.length ? waiting.map(a => `<div class="item"><div class="row"><b>${esc(a.name)}</b><span class="spacer"></span>${slaCell(a)}</div><p class="small">${esc(stage(a))}</p><p class="small muted">${a.code} · ${esc(FORM.phone(a.ans.A03))}</p>
             <div class="row" style="margin-top:6px"><a class="btn sm" href="#/app/${a.code}">Open application</a><button class="btn sm primary" data-act="schedule" data-code="${a.code}">Schedule</button></div></div>`).join('') : '<div class="empty">No applications awaiting scheduling.</div>'}</div>
         <div class="card"><div class="card-h"><h2>Scheduled</h2></div>
-          ${Object.keys(days).length ? Object.entries(days).map(([k, list]) => `<div class="day-h">${DOW[new Date(list[0].interview.at).getDay()]}, ${k}${k === fD(TODAY.toISOString()) ? ' · Today' : ''}</div>${list.map(a => `<a class="slot" href="#/app/${a.code}"><span class="time">${fT(a.interview.at)}<span class="small muted" style="display:block;font-weight:400">${a.interview.dur} min</span></span>
-            <span><b>${esc(a.name)}</b> <span class="small muted">${a.code}</span><span class="small" style="display:block">${a.interview.mode === 'online' ? 'Online' : 'In person'} · ${esc(a.interview.place)}</span><span class="small muted" style="display:block">${esc(a.interview.who)}</span></span>
-            <span>${tchip('c-review', 'Awaiting result')}</span></a>`).join('')}`).join('') : '<div class="empty">No interviews scheduled.</div>'}</div>
+          ${Object.keys(days).length ? Object.entries(days).map(([k, list]) => `<div class="day-h">${DOW[new Date(curSession(list[0]).at).getDay()]}, ${k}${k === fD(TODAY.toISOString()) ? ' · Today' : ''}</div>${list.map(a => `<a class="slot" href="#/app/${a.code}"><span class="time">${fT(curSession(a).at)}<span class="small muted" style="display:block;font-weight:400">${curSession(a).dur} min</span></span>
+            <span><b>${esc(a.name)}</b> <span class="small muted">${a.code}</span><span class="small" style="display:block">${esc(stage(a))}</span><span class="small" style="display:block">${curSession(a).mode === 'online' ? 'Online' : 'In person'} · ${esc(curSession(a).place)}</span><span class="small muted" style="display:block">${esc(curSession(a).who)}</span></span>
+            <span>${tchip('c-review', 'Awaiting result')}</span></a>`).join('')}`).join('') : '<div class="empty">Nothing scheduled.</div>'}</div>
       </div>`;
   }
-  const SLA_LABEL = { NEW: 'New → start review', R1: 'Round 1', R2: 'Schedule Round 2', R3: 'Round 3', APPROVAL: 'Operation approval', OFFER_GRANTED: 'Sale sends offer', REVISE_OFFER: 'Offer revision decision', RESUB: 'Resume review after documents' };
+  const SLA_LABEL = { NEW: 'New → start review', R1: 'Application review', R2: 'Schedule an interview or session', R3: 'Document validation (Western MBA)', APPROVAL: 'Operation approval', OFFER_GRANTED: 'Sale sends offer', REVISE_OFFER: 'Offer revision decision', RESUB: 'Resume review after documents' };
   const LIMITS = [
     ['linkDays', 'Document upload link validity', 'days', 1, 30],
     ['remindBeforeDays', 'Remind applicant before the link expires', 'days', 0, 29],
@@ -1151,7 +1220,7 @@
     return wrap(`<h1>Supplementary documents for ${a.code}</h1><p>Hello <b>${esc(a.name)}</b>. The Admissions Office needs you to provide the documents below to continue reviewing your application.</p>
       <p class="small muted" style="margin:6px 0 16px">Deadline: <b>${fDT(r.expires)}</b> · Max 10 MB per file · Zip files are not accepted.</p>
       ${r.msg ? `<div class="note" style="margin-bottom:16px">${esc(r.msg)}</div>` : ''}
-      ${r.items.map(it => `<div class="up"><b>${it.code} · ${esc(docOf(it.code).label)}</b>${it.reason ? `<div class="why">${esc(it.reason)}</div>` : ''}<div><input type="file" data-up="${it.code}" accept="${it.code === 'U01' ? '.jpg,.jpeg,.png' : ['U02', 'U06', 'U08'].includes(it.code) ? '.pdf' : '.pdf,.jpg,.jpeg'}" aria-label="Upload ${esc(docOf(it.code).label)}"></div></div>`).join('')}
+      ${r.items.map(it => `<div class="up"><b>${esc(docOf(a, it.code).label)}</b><div class="small muted">${esc([docOf(a, it.code).note, `${FORM.kindText(docOf(a, it.code))}, up to ${docOf(a, it.code).max} file${docOf(a, it.code).max > 1 ? 's' : ''}`].filter(Boolean).join(' · '))}</div>${it.reason ? `<div class="why">${esc(it.reason)}</div>` : ''}<div><input type="file" data-up="${it.code}" accept="${FORM.accept(docOf(a, it.code))}" ${docOf(a, it.code).max > 1 ? 'multiple' : ''} aria-label="Upload ${esc(docOf(a, it.code).label)}"></div></div>`).join('')}
       <p class="err" id="pub-err" role="alert" style="margin-top:12px"></p>
       <div class="row" style="margin-top:16px"><span class="spacer"></span><button class="btn primary" data-act="pubSubmit" data-token="${r.token}" style="min-height:44px;padding:10px 24px">Submit documents</button></div>`);
   }
@@ -1175,6 +1244,7 @@
     bell() { ui.menu = false; ui.bell = !ui.bell; render(); const b = $('[data-act="bell"]'); if (b) b.focus(); },
     readAll() { myNotifs().forEach(n => { n.read = true; }); commit(); ui.bell = true; },
     notif(el) { const n = S.notifs.find(x => x.id === el.dataset.id); if (n) { n.read = true; save(); } ui.bell = false; location.hash = `#/app/${n.code}`; },
+    wfBrand(el) { ui.wfBrand = el.dataset.k; render(); const b = $(`[data-act="wfBrand"][data-k="${el.dataset.k}"]`); if (b) b.focus(); },
     wfRole(el) { ui.wfRole = el.dataset.k; render(); const b = $(`[data-act="wfRole"][data-k="${el.dataset.k}"]`); if (b) b.focus(); },
     pipe(el) { const k = el.dataset.k; ui.task = ui.task === k ? '' : k; ui.view = 'all'; render(); const b = $(`.pipe [data-k="${k}"]`); if (b) b.focus(); },
     kpi(el) { const t = el.dataset.task; ui.task = ui.task === t ? '' : t; ui.view = 'all'; render(); const b = $(`.pcol[data-task="${t}"]`); if (b) b.focus(); },
@@ -1182,6 +1252,7 @@
     logF(el) { ui.logF = el.dataset.k; render(); const b = $(`[data-act="logF"][data-k="${el.dataset.k}"]`); if (b) b.focus(); },
     tab(el) { ui.tab = el.dataset.k; render(); $(`#tab-${ui.tab}`).focus(); },
     skip() { $('#main').focus(); },
+    toStep(el) { const s = $(`#fs-${el.dataset.k}`); if (s) { s.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); s.focus({ preventScroll: true }); } },
     export() { toast('Prototype: export to Excel using the current filters. ID numbers are masked for your current role.'); },
     reveal(el, a) { ui.reveal = a.code; a.audit.push({ at: now(), by: me(), action: 'Viewed full P08 (ID/passport number)' }); commit(); },
     preview(el, a) {
@@ -1190,29 +1261,22 @@
       modal({ title: esc(el.dataset.f), body: '<div class="note" style="height:280px;display:grid;place-items:center;text-align:center"><p class="small muted">File preview (prototype). The signed URL expires after 5 minutes.</p></div>', cancel: 'Close' });
     },
 
-    start(el, a) { confirmBox('Start review', `Move <b>${a.code}</b> to Under Review · Round 1. The Assigned Sale will be notified and documents become downloadable.`, 'Start review', () => { startReview(a); toast('Review started · Round 1'); }); },
+    start(el, a) { const x = roundsOf(a)[0]; confirmBox('Start review', `Move <b>${a.code}</b> to Under Review · ${x.t}. The Assigned Sale will be notified and documents become downloadable.`, 'Start review', () => { startReview(a); toast(`Review started · ${x.t}`); }); },
     saveResult(el, a) {
-      const round = el.dataset.round, n = roundNo(round), res = resVal(), note = $('#res-note').value.trim(), err = $('#res-err');
+      const x = rdOf(a, el.dataset.round), next = roundsOf(a)[rdIdx(a, x.k) + 1], res = resVal(), note = $('#res-note').value.trim(), err = $('#res-err');
       if (!res) { err.textContent = 'Choose Pass or Fail.'; return; }
       if (res === 'fail' && note.length < 10) { err.textContent = 'Fail needs a reason (at least 10 characters).'; return; }
-      if (res === 'fail') { confirmBox(`Fail Round ${n}`, `Application <b>${a.code}</b> will move to <b>Application Rejected</b> immediately. Only Admin can change it back. The Assigned Sale will be notified to call the lead.`, 'Confirm Fail', () => { recordRound(a, n, 'fail', note); toast('Moved to Application Rejected'); }, true); return; }
-      recordRound(a, n, 'pass', note); a.newDocs = [];
-      commit(n < 3 ? `Pass → Round ${n + 1}` : 'Pass Round 3 → Waiting for Approval. Operation has been notified.');
+      if (res === 'fail') { confirmBox(`Fail ${x.t}`, `Application <b>${a.code}</b> will move to <b>Application Rejected</b> immediately. Only Admin can change it back. The Assigned Sale will be notified to call the lead.`, 'Confirm Fail', () => { recordRound(a, x.k, 'fail', note); toast('Moved to Application Rejected'); }, true); return; }
+      recordRound(a, x.k, 'pass', note); a.newDocs = [];
+      commit(next ? `Pass → ${next.t}` : `Pass ${x.t} → Waiting for Approval. Operation has been notified.`);
     },
     schedule(el, a) { scheduleModal(a); },
-    original(el, a) {
-      const d = el.dataset.doc;
-      modal({ title: `Original check ${d} – ${docOf(d).label}`, body: `<div class="stack"><div class="grid2"><label class="field"><span>Check date</span><input type="date" id="or-d" value="2026-11-17"></label>
-        <label class="field"><span>Method</span><select id="or-m"><option>In person at PSO</option><option>At the interview</option><option>Notarized copy sent by post</option></select></label></div>
-        <label class="field"><span>Does the original match the uploaded file?</span><select id="or-x"><option value="1">Match</option><option value="0">No match</option></select></label></div>`,
-        onOk: m => { const match = val(m, '#or-x') === '1'; a.originals[d] = { at: new Date(val(m, '#or-d') + 'T10:00:00').toISOString(), method: val(m, '#or-m'), by: me(), match }; if (!match) a.checks[d] = 'bad'; hist(a, `Original check ${d}: ${match ? 'match' : 'NO match'}.`); toast('Original check recorded'); } });
-    },
     reviseDocs(el, a) { docsModal(a); },
     resend(el, a) { docsModal(a, openRev(a)); },
     failExpired(el, a) {
-      const r = openRev(a), n = roundNo(r.origin);
-      modal({ title: 'Mark as Fail: documents not provided', body: `<div class="stack"><p>The upload link expired on ${fD(r.expires)}. The application will move to <b>Application Rejected · Round ${n}</b>.</p><label class="field"><span>Reason (required)</span><textarea id="fe-n">The applicant did not provide the requested documents in time.</textarea></label></div>`,
-        ok: 'Mark as Fail', okClass: 'danger', onOk: m => { const note = val(m, '#fe-n'); if (note.length < 10) return 'Reason must be at least 10 characters.'; r.status = 'expired'; recordRound(a, n, 'fail', note); toast('Moved to Application Rejected'); } });
+      const r = openRev(a), x = rdOf(a, r.origin);
+      modal({ title: 'Mark as Fail: documents not provided', body: `<div class="stack"><p>The upload link expired on ${fD(r.expires)}. The application will move to <b>Application Rejected · ${x.t}</b>.</p><label class="field"><span>Reason (required)</span><textarea id="fe-n">The applicant did not provide the requested documents in time.</textarea></label></div>`,
+        ok: 'Mark as Fail', okClass: 'danger', onOk: m => { const note = val(m, '#fe-n'); if (note.length < 10) return 'Reason must be at least 10 characters.'; r.status = 'expired'; recordRound(a, x.k, 'fail', note); toast('Moved to Application Rejected'); } });
     },
     resume(el, a) { resumeReview(a); commit('Review resumed'); },
     sampleFile(el, a) { const k = el.dataset.k; ui.draft[a.code + k] = k === 'proof' ? { name: 'proof.png', size: 284000 } : { name: `${a.code}_Offer_v${a.offers.length + 1}.pdf`, size: 246000 }; render(); },
@@ -1254,7 +1318,7 @@
     adminStatus(el, a) {
       const [task, sub] = $('#ad-st').value.split(':'), note = $('#ad-note').value.trim();
       if (task === a.task && (sub || null) === a.sub) { toast('Status unchanged.'); return; }
-      confirmBox('Admin status change', `Change <b>${a.code}</b> to <b>${esc(TASKS[task].label)}${sub && TASKS[task].subs ? ' · ' + esc(TASKS[task].subs[sub]) : ''}</b>.`, 'Apply', () => { overrideStatus(a, task, sub, note); toast('Status changed'); });
+      confirmBox('Admin status change', `Change <b>${a.code}</b> to <b>${esc(TASKS[task].label)}${sub ? ' · ' + esc(subText(a, task, sub)) : ''}</b>.`, 'Apply', () => { overrideStatus(a, task, sub, note); toast('Status changed'); });
     },
     addNote(el, a) { const t = $('#lognote').value.trim(); if (!t) return; hist(a, t, { kind: 'note' }); commit('Note added'); },
     letter(el, a) { const o = a.offers.find(x => String(x.v) === el.dataset.v); modal({ title: `Offer letter v${o.v}`, wide: true, body: letter(a, o), cancel: 'Close' }); },
@@ -1266,12 +1330,12 @@
       <p class="small muted" style="margin-top:16px">Preview of the letter content uploaded by Operation (prototype).</p></div>`;
   }
   function docsModal(a, replacing) {
-    const pre = replacing ? replacing.items.map(i => i.code) : a.sub === 'R3' ? DOCS.filter(d => d.required && a.checks[d.code] && a.checks[d.code] !== 'ok').map(d => d.code) : DOCS.filter(d => d.required && !(a.docs[d.code] || []).length).map(d => d.code);
+    const pre = replacing ? replacing.items.map(i => i.code) : uniq([...(a.brand === 'talent' && a.sub === 'R1' && !a.docs.CL ? ['CL'] : []), ...missingDocs(a).map(d => d.code), ...FORM.docsOf(a).filter(d => ['bad', 'missing'].includes(a.checks[d.code])).map(d => d.code)]);
     const reasonOf = c => replacing ? (replacing.items.find(i => i.code === c) || {}).reason || '' : (a.checkNotes[c] || '');
     modal({ title: replacing ? 'Resend upload link' : 'Request documents', wide: true,
       body: `<div class="stack">${replacing ? '<div class="note warn small">The old link stops working as soon as the new link is sent.</div>' : ''}
         <fieldset style="border:0;padding:0;margin:0"><legend class="eyebrow">Documents the applicant must upload (only these slots will be opened)</legend>
-        ${DOCS.map(d => `<div class="chk-row" style="grid-template-columns:220px 1fr"><label class="check"><input type="checkbox" class="rv-c" value="${d.code}" ${pre.includes(d.code) ? 'checked' : ''}><span><b>${d.code}</b> ${esc(d.label)}</span></label><input type="text" class="rv-r" data-c="${d.code}" aria-label="Reason for ${d.code}, shown to the applicant" placeholder="Reason shown to the applicant (optional)" value="${esc(reasonOf(d.code))}"></div>`).join('')}</fieldset>
+        ${FORM.docGroups(a).map(([g, ds]) => `<h3 class="dg-h">${esc(g)}</h3>${ds.map(d => `<div class="chk-row" style="grid-template-columns:minmax(0, 280px) 1fr"><label class="check"><input type="checkbox" class="rv-c" value="${d.code}" ${pre.includes(d.code) ? 'checked' : ''}><span><b>${d.code}</b> ${esc(d.label)}</span></label><input type="text" class="rv-r" data-c="${d.code}" aria-label="Reason for ${d.code}, shown to the applicant" placeholder="Reason shown to the applicant (optional)" value="${esc(reasonOf(d.code))}"></div>`).join('')}`).join('')}</fieldset>
         <label class="field"><span>General message</span><textarea id="rv-m">${esc(replacing ? replacing.msg : '')}</textarea></label>
         <p class="small muted">The link needs no login and expires after ${CONFIG.linkDays} days (${fD(addDays(now(), CONFIG.linkDays))}); a reminder is sent ${CONFIG.remindBeforeDays} days before. Maximum ${CONFIG.maxDocRevisions} per application.</p></div>`,
       ok: 'Send link to applicant',
@@ -1283,20 +1347,20 @@
       } });
   }
   function scheduleModal(a) {
-    const iv = a.interview, d = iv ? new Date(iv.at) : null;
-    modal({ title: iv ? 'Reschedule interview' : 'Schedule interview – Round 2', wide: true,
+    const x = curRd(a), iv = a.sessions[x.k], d = iv ? new Date(iv.at) : null, off = (iv || x).mode === 'offline';
+    modal({ title: `${iv ? 'Reschedule' : 'Schedule'} ${x.noun} – ${esc(x.t)} · ${esc(x.name)}`, wide: true,
       body: `<div class="two" style="grid-template-columns:1fr 240px"><div class="stack">
           <div class="grid2"><label class="field"><span>Date</span><input type="date" id="sc-d" value="${d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : '2026-11-21'}"></label>
           <label class="field"><span>Start time</span><input type="time" id="sc-t" value="${d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : '09:00'}"></label></div>
-          <div class="grid2"><label class="field"><span>Interviewer</span><input type="text" id="sc-w" value="${esc(iv ? iv.who : uname(me()))}"></label>
-          <label class="field"><span>Format</span><select id="sc-m"><option value="online" ${!iv || iv.mode === 'online' ? 'selected' : ''}>Online</option><option value="offline" ${iv && iv.mode === 'offline' ? 'selected' : ''}>In person</option></select></label></div>
-          <label class="field"><span>Meeting link / location</span><input type="text" id="sc-p" value="${esc(iv ? iv.place : 'https://meet.google.com/')}"></label>
-        </div><div><span class="eyebrow">Applicant availability (Q10)</span>${availGrid(a)}<p class="small muted" style="margin-top:12px">The invitation is sent to the applicant with an .ics file.</p></div></div>`,
+          <div class="grid2"><label class="field"><span>${x.noun === 'interview' ? 'Interviewer' : 'Assessor'}</span><input type="text" id="sc-w" value="${esc(iv ? iv.who : uname(me()))}"></label>
+          <label class="field"><span>Format</span><select id="sc-m"><option value="online" ${off ? '' : 'selected'}>Online</option><option value="offline" ${off ? 'selected' : ''}>In person</option></select></label></div>
+          <label class="field"><span>Meeting link / location</span><input type="text" id="sc-p" value="${esc(iv ? iv.place : off ? 'PSO Institute, 05 Truong Quoc Dung, Phu Nhuan Ward, HCMC' : 'https://meet.google.com/')}"></label>
+        </div><div><span class="eyebrow">Contact to agree on a time</span>${contactBox(a)}<p class="small muted" style="margin-top:12px">The invitation is sent to the applicant with an .ics file.</p></div></div>`,
       ok: iv ? 'Save new schedule' : 'Save schedule and send invitation',
       onOk: m => {
         const date = val(m, '#sc-d'), time = val(m, '#sc-t'), who = val(m, '#sc-w'), place = val(m, '#sc-p');
         if (!date || !time) return 'Choose a date and time.';
-        if (!who) return 'Enter the interviewer.';
+        if (!who) return 'Enter who runs this session.';
         if (!place) return 'Enter a meeting link or location.';
         saveSchedule(a, { at: new Date(`${date}T${time}:00`).toISOString(), dur: 45, mode: val(m, '#sc-m'), place, who });
         toast(iv ? 'Schedule changed' : 'Schedule saved, invitation sent');
@@ -1307,13 +1371,38 @@
     S.apps.forEach(x => x.revisions.forEach(y => { if (y.token === el.dataset.token) { a = x; r = y; } }));
     const inputs = $$('[data-up]');
     const missing = inputs.filter(i => !i.files.length);
-    if (missing.length) { $('#pub-err').textContent = `Please choose a file for: ${missing.map(i => i.dataset.up).join(', ')}.`; return; }
+    if (missing.length) { $('#pub-err').textContent = `Please choose a file for: ${missing.map(i => docOf(a, i.dataset.up).label).join(', ')}.`; return; }
+    for (const i of inputs) {
+      const d = docOf(a, i.dataset.up), fs = [...i.files], ok = FORM.accept(d).split(',');
+      const bad = fs.length > d.max ? `up to ${d.max} file${d.max > 1 ? 's' : ''}` : fs.some(f => !ok.some(x => f.name.toLowerCase().endsWith(x))) ? `${FORM.kindText(d)} only` : fs.some(f => f.size > 10e6) ? 'max 10 MB per file' : '';
+      if (bad) { $('#pub-err').textContent = `${d.label}: ${bad}.`; return; }
+    }
     ACTOR = 'applicant';
-    try { applicantSubmit(a, r, inputs.map(i => ({ code: i.dataset.up, name: i.files[0].name, size: i.files[0].size }))); } finally { ACTOR = null; }
+    try { applicantSubmit(a, r, inputs.flatMap(i => [...i.files].map(f => ({ code: i.dataset.up, name: f.name, size: f.size })))); } finally { ACTOR = null; }
     save(); render();
   }
 
   // ---------------------------------------------------------------- sự kiện
+  // Tooltip dùng chung cho [data-tip] (position: fixed, không bị bảng cắt).
+  function tipEl() { let t = document.getElementById('tip'); if (!t) { t = document.createElement('div'); t.id = 'tip'; t.setAttribute('role', 'tooltip'); document.body.appendChild(t); } return t; }
+  function showTip(el) {
+    const t = tipEl(), [body, meta] = el.dataset.tip.split('\n');
+    t.innerHTML = `<p>${esc(body)}</p>${meta ? `<span>${esc(meta)}</span>` : ''}`;
+    t.classList.add('on');
+    const r = el.getBoundingClientRect(), w = t.offsetWidth, h = t.offsetHeight;
+    const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8));
+    const top = r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8;
+    t.style.left = left + 'px'; t.style.top = top + 'px';
+  }
+  const hideTip = () => { const t = document.getElementById('tip'); if (t) t.classList.remove('on'); };
+  document.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el) showTip(el); });
+  document.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el && !el.contains(e.relatedTarget)) hideTip(); });
+  document.addEventListener('focusin', e => { if (e.target.matches && e.target.matches('[data-tip]')) showTip(e.target); });
+  document.addEventListener('focusout', e => { if (e.target.matches && e.target.matches('[data-tip]')) hideTip(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
+  window.addEventListener('scroll', hideTip, true);
+  window.addEventListener('hashchange', hideTip);
+
   document.addEventListener('click', e => {
     if (ui.bell && !e.target.closest('.bell')) { ui.bell = false; render(); }
     const go = e.target.closest('tr[data-go]');
@@ -1365,7 +1454,7 @@
     if (t.dataset.file) { const f = t.files[0]; const [, arg] = route(); if (f) { ui.draft[arg + t.dataset.file] = { name: f.name, size: f.size }; render(); } return; }
     const c = t.dataset.change; const [, arg] = route();
     if (c === 'brand') { ui.brand = t.value; ui.task = ''; render(); const b = $('[data-change="brand"]'); if (b) b.focus(); }
-    else if (c === 'intake') { ui.intake = t.value; render(); }
+    else if (c === 'intake' || c === 'prof') { ui[c] = t.value; render(); const b = $(`[data-change="${c}"]`); if (b) b.focus(); }
     else if (c === 'check') { const a = find(arg); a.checks[t.dataset.doc] = t.value; if (t.value === 'ok') a.newDocs = a.newDocs.filter(x => x !== t.dataset.doc); save(); render(); }
     else if (c === 'assign') { const a = find(arg); assignSale(a, t.value); commit('Assigned Sale updated'); $('#assign').focus(); }
   });

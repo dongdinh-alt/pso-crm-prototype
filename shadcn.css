@@ -388,3 +388,58 @@ input[type=file]:focus-visible { border-color: var(--ring); box-shadow: var(--fo
 .scrim, .side { top: 57px; }
 .side { height: auto; box-shadow: 8px 0 24px rgb(0 0 0 / .12); }
 .side .side-brand { display: none; }
+
+/* Status info icon + tooltip */
+td.st .sub { display: flex; align-items: center; gap: 4px; }
+.info-i { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -3px; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--muted-foreground, #63636b); cursor: help; flex: none; }
+.info-i:hover, .info-i:focus-visible { color: var(--foreground, #09090b); background: var(--accent, #f4f4f5); }
+.info-i:focus-visible { outline: 2px solid var(--ring, #18181b); outline-offset: 1px; }
+#tip { position: fixed; z-index: 100; max-width: 300px; padding: 8px 10px; border-radius: 6px; background: #18181b; color: #fafafa; font-size: 13px; line-height: 1.45; box-shadow: 0 4px 12px rgba(0,0,0,.15); pointer-events: none; opacity: 0; visibility: hidden; transition: opacity .12s; }
+#tip.on { opacity: 1; visibility: visible; }
+#tip p { margin: 0; }
+#tip span { display: block; margin-top: 4px; color: #a1a1aa; }
+
+/* Responsive: drawer nav, so center the page column */
+.page { margin-inline: auto; width: 100%; box-sizing: border-box; }
+
+/* ===== Hồ sơ theo từng form (ems-forms.js) ===== */
+.fc { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--muted); font-size: var(--fs-cap); font-weight: 400; color: var(--muted-foreground); }
+.kv.sm { grid-template-columns: 64px 1fr; gap: 6px 12px; margin: 4px 0 8px; }
+.elig { list-style: none; margin: 0; padding: 0; }
+.elig li { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--border); }
+.elig li:first-child { border-top: 0; padding-top: 0; }
+.elig li > div { min-width: 0; }
+.elig .chip { flex: none; }
+.dg-h { margin: 20px 0 0; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.fnav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+.fnav button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); color: var(--foreground); font: inherit; font-size: var(--fs-cap); cursor: pointer; text-align: left; }
+.fnav button:hover { background: var(--accent-bg); }
+.fnav button:focus-visible { outline: none; box-shadow: var(--focus-ring); border-color: var(--ring); }
+.fnav i { font-style: normal; font-weight: 600; color: var(--muted-foreground); }
+.fstep { scroll-margin-top: 72px; }
+.fstep:focus { outline: none; }
+.fstep h4 { margin: 20px 0 10px; font-size: var(--fs-body); font-weight: 600; }
+.rep { border: 1px solid var(--border); border-radius: var(--r-md); padding: 14px 16px; margin-bottom: 12px; }
+.rep-h { margin-bottom: 10px; }
+.rep + .kv { margin-top: 16px; }
+.q { margin-bottom: 16px; }
+.q > p { margin-bottom: 6px; }
+.cons { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+td.prof { min-width: 200px; }
+.ck { color: #92400e; font-weight: 500; }
+.fcmp-w { overflow-x: auto; }
+.fcmp { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }
+.fcmp th, .fcmp td { text-align: left; vertical-align: top; padding: 12px 16px 12px 0; border-top: 1px solid var(--border); }
+.fcmp thead th, .fcmp thead td { border-top: 0; padding-top: 0; }
+.fcmp tbody th { font-weight: 600; }
+.fcmp tr > :first-child { width: 160px; }
+.fcmp ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; }
+@media (max-width: 640px) { .rep { padding: 12px; } .kv.sm { grid-template-columns: 64px 1fr; } }
+.fstep .kv { grid-template-columns: 260px 1fr; }
+@media (max-width: 1100px) { .fstep .kv { grid-template-columns: 200px 1fr; } }
+@media (max-width: 640px) { .fstep .kv { grid-template-columns: 1fr; gap: 4px; } .fstep .kv dd { margin-bottom: 8px; } }
+
+/* Số ô tổng quan và số vòng xét thay đổi theo brand */
+@media (min-width: 1101px) { .pipe { grid-template-columns: repeat(var(--n, 8), minmax(0, 1fr)); } }
+.wf-rds { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 2px; }
+.stg .stg-line + .stg-act { margin-top: 8px; }
